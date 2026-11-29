@@ -164,7 +164,7 @@ function useFitText(sectionRef, wrapRef, innerRef) {
 /* ---------- Loader ----------
    The logo writes itself stroke by stroke. When the last stroke is done, onWritten() fires
    and the page is allowed to appear (once its first image is also ready). */
-function Loader({ visible, onWritten, onRemoved }) {
+function Loader({ visible, loading, onWritten, onRemoved }) {
   const [mounted, setMounted] = useState(true);
 
   // Remove from the DOM once the fade-out has finished
@@ -173,7 +173,7 @@ function Loader({ visible, onWritten, onRemoved }) {
     const id = setTimeout(() => {
       setMounted(false);
       onRemoved?.();
-    }, 700);
+    }, 300);
     return () => clearTimeout(id);
   }, [visible, onRemoved]);
 
@@ -184,12 +184,18 @@ function Loader({ visible, onWritten, onRemoved }) {
       role="status"
       aria-live="polite"
       aria-label="Loading"
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-bg transition-opacity duration-700 ${
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-bg transition-opacity duration-300 ${
         visible ? "opacity-100" : "pointer-events-none opacity-0"
       }`}
     >
-      <span className="sr-only">{BRAND}</span>
-      <HandwrittenLogo onDone={onWritten} className="w-[min(78vw,26rem)] max-h-[70vh] h-auto" />
+      {loading ? (
+        <span className="flex flex-col items-center gap-3 text-muted">
+          <span className="size-7 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true" />
+          <span className="text-sm">{BRAND}</span>
+        </span>
+      ) : (
+        <HandwrittenLogo onDone={onWritten} className="w-[min(78vw,26rem)] max-h-[70vh] h-auto" />
+      )}
     </div>
   );
 }
@@ -448,7 +454,7 @@ export default function Home() {
 
   return (
     <>
-      <Loader visible={!ready} onWritten={onLogoWritten} onRemoved={onLoaderRemoved} />
+      <Loader visible={!ready} loading={!firstDone} onWritten={onLogoWritten} onRemoved={onLoaderRemoved} />
 
       {/* overflow-x-clip: nothing on the page can push it sideways (clip, unlike hidden, keeps sticky working) */}
       <div className="w-full max-w-full overflow-x-clip">

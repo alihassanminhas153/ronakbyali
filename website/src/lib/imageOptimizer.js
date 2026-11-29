@@ -22,9 +22,14 @@ export const IMAGE_DEFAULTS = {
 };
 
 const KIB = 1024;
+const MIN_IMAGE_SIDE = 160;
 const PRODUCT_IMAGE_MIN_BYTES = 50 * KIB;
 const PRODUCT_IMAGE_MEDIUM_BYTES = 100 * KIB;
 const PRODUCT_IMAGE_LARGE_BYTES = 150 * KIB;
+const IMAGE_EXTENSION = /\.(avif|bmp|gif|heic|heif|jpe?g|png|svg|tiff?|webp)$/i;
+
+export const isImageFile = (file) =>
+  Boolean(file && (file.type?.startsWith('image/') || IMAGE_EXTENSION.test(file.name || '')));
 
 // Source size <=50 KB gets a 50 KB cap, <=300 KB gets 100 KB, and larger files get 150 KB.
 export const getProductImageTargetBytes = (file) => {
@@ -95,12 +100,15 @@ export async function optimizeImage(file, options = {}) {
   };
   const targetBytes = typeof target === 'function' ? target(file) : target;
   const hasTarget = Number.isFinite(targetBytes) && targetBytes > 0;
-  const failIfTooLarge = () => {
-    throw new Error(`Image could not be compressed below ${Math.ceil(targetBytes / KIB)} KB.`);
+  const skipType = SKIP_TYPES.includes(file?.type) || /\.(gif|svg)$/i.test(file?.name || '');
+  const failIfTooLarge = (code = 'IMAGE_TOO_LARGE') => {
+    const error = new Error(`Image could not be compressed below ${Math.ceil(targetBytes / KIB)} KB.`);
+    error.code = code;
+    throw error;
   };
 
-  if (!(file instanceof File) || !file.type.startsWith('image/') || SKIP_TYPES.includes(file.type)) {
-    if (strictMaxBytes && hasTarget && file?.size > targetBytes) failIfTooLarge();
+  if (!(file instanceof File) || !isImageFile(file) || skipType) {
+    if (strictMaxBytes && hasTarget && file?.size > targetBytes) failIfTooLarge('IMAGE_UNSUPPORTED');
     return file;
   }
 
@@ -108,7 +116,7 @@ export async function optimizeImage(file, options = {}) {
   try {
     source = await decode(file);
   } catch {
-    if (strictMaxBytes && hasTarget && file.size > targetBytes) failIfTooLarge();
+    if (strictMaxBytes && hasTarget && file.size > targetBytes) failIfTooLarge('IMAGE_UNSUPPORTED');
     return file; // unreadable (e.g. HEIC on a browser that cannot decode it)
   }
 
@@ -116,7 +124,9 @@ export async function optimizeImage(file, options = {}) {
   try {
     const sw = source.naturalWidth || source.width;
     const sh = source.naturalHeight || source.height;
-    let scale = Math.min(1, maxSide / Math.max(sw, sh));
+    const longestSide = Math.max(sw, sh);
+    let scale = Math.min(1, maxSide / longestSide);
+    const minScale = Math.min(scale, MIN_IMAGE_SIDE / longestSide);
 
     // already a WebP that fits: nothing to do (keeps this function idempotent)
     if (file.type === 'image/webp' && scale === 1 && (!hasTarget || file.size <= targetBytes)) return file;
@@ -127,7 +137,7 @@ export async function optimizeImage(file, options = {}) {
     let blob;
     let type;
     let ext;
-    const maxAttempts = hasTarget ? 40 : 1;
+    const maxAttempts = hasTarget ? 100 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const width = Math.max(1, Math.round(sw * scale));
@@ -160,12 +170,13 @@ export async function optimizeImage(file, options = {}) {
       if (blob.size <= targetBytes) return new File([blob], `${base}.${ext}`, { type, lastModified: Date.now() });
       if (file.size <= targetBytes) return file;
 
-      if (currentQuality > minQuality) {
+      if (currentQuality > minQuality + 0.001) {
         currentQuality = Math.max(minQuality, currentQuality - 0.1);
       } else {
-        scale *= 0.85;
+        if (longestSide * scale <= MIN_IMAGE_SIDE) break;
+        const estimatedScale = scale * Math.sqrt(targetBytes / blob.size) * 0.95;
+        scale = Math.max(minScale, Math.min(scale * 0.85, estimatedScale));
         currentQuality = quality;
-        if (Math.max(sw, sh) * scale < 160) break;
       }
     }
 
@@ -188,6 +199,16 @@ export async function optimizeImage(file, options = {}) {
 // One at a time on purpose: 5 large photos decoded together can exhaust phone memory.
 export async function optimizeImages(files, options) {
   const out = [];
-  for (const file of Array.from(files || [])) out.push(await optimizeImage(file, options));
+  for (const file of Array.from(files || [])) {
+    try {
+      out.push(await optimizeImage(file, options));
+    } catch (error) {
+      const failure = new Error(error?.message || 'Image processing failed.');
+      failure.code = error?.code;
+      failure.file = file;
+      failure.cause = error;
+      throw failure;
+    }
+  }
   return out;
 }

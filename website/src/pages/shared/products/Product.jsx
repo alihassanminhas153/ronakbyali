@@ -3,20 +3,31 @@
 // Routes that render this page (see App.jsx):
 //   /:category/:group/:productId   (productId is the slug)
 //   /:productSlug
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useDispatch, useSelector } from "react-redux";
 import {
   ArrowUpRight,
+  Banknote,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Copy,
+  Flame,
   Heart,
   Layers,
   LayoutGrid,
+  Loader2,
+  Package,
+  RotateCcw,
   Share2,
   ShoppingCart,
   Star,
   Tag,
+  Truck,
+  Wallet,
   X,
   ZoomIn,
   ZoomOut,
@@ -42,7 +53,7 @@ import {
   selectRelatedProducts,
   getProductImageUrls,
 } from "../../../store/slices/productsSlice";
-import { PATHS, PRODUCT_LIST_ALIASES } from "../../../router/path";
+import { PATHS, pathSegment, PRODUCT_LIST_ALIASES } from "../../../router/path";
 import { LOGIN_REQUIRED } from "../../../store/slices/utils";
 import AlertPopupHost from "../../../components/shared/AlertPopupHost";
 import {
@@ -64,6 +75,8 @@ import { isProductOutOfStock } from "../../../lib/productStock";
 import ProductCheckoutDrawer from "./ProductCheckoutDrawer";
 import { loadDraft } from "../../../lib/checkoutDraft";
 import PageArt from "../../../ui/art/PageArt";
+import DeliveryArt from "../../../ui/art/DeliveryArt";
+import NoPhotoArt from "../../../ui/art/NoPhotoArt";
 import useScrollLock from "../../../ui/custom/motion/useScrollLock";
 import useCopied from "../../../lib/useCopied";
 import ProductCard from "../../../components/shop/ProductCard";
@@ -121,6 +134,69 @@ const formatRemaining = (count, cap) => {
   return amount > cap ? `${cap}+` : String(amount);
 };
 
+/* ---------- description formatting ---------- */
+
+// Turns the raw description text into tidy blocks: paragraphs, headings, bullet / numbered
+// lists and "Label: value" rows. Long paragraphs are split into short readable chunks.
+const DESC_BULLET = /^(?:[-–—•*·▪●◦]|\d{1,2}[.)])\s+(\S.*)$/;
+const DESC_KEY_VALUE = /^([^:]{2,28}):\s+(\S.*)$/;
+const upFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+const chunkSentences = (text) => {
+  if (text.length <= 300) return [text];
+  const sentences = text.split(/(?<=[.!?۔])\s+/);
+  const out = [];
+  let cur = "";
+  sentences.forEach((sentence) => {
+    const next = cur ? `${cur} ${sentence}` : sentence;
+    if (cur && next.length > 260) {
+      out.push(cur);
+      cur = sentence;
+    } else {
+      cur = next;
+    }
+  });
+  if (cur) out.push(cur);
+  return out;
+};
+
+const formatDescription = (raw) => {
+  const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
+  const blocks = [];
+  lines.forEach((line) => {
+    const t = line.replace(/[ \t]+/g, " ").trim();
+    if (!t) {
+      // a blank line ends the current list / key-value group
+      const last = blocks[blocks.length - 1];
+      if (last && (last.type === "list" || last.type === "kv")) last.closed = true;
+      return;
+    }
+    const bullet = t.match(DESC_BULLET);
+    if (bullet) {
+      const ordered = /^\d/.test(t);
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "list" && !last.closed && last.ordered === ordered) last.items.push(upFirst(bullet[1]));
+      else blocks.push({ type: "list", ordered, items: [upFirst(bullet[1])] });
+      return;
+    }
+    const keyValue = t.match(DESC_KEY_VALUE);
+    if (keyValue && !/[.!?]/.test(keyValue[1])) {
+      const row = { label: upFirst(keyValue[1].trim()), value: keyValue[2].trim() };
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "kv" && !last.closed) last.rows.push(row);
+      else blocks.push({ type: "kv", rows: [row] });
+      return;
+    }
+    const isCaps = t.length <= 50 && /[A-Za-z]/.test(t) && t === t.toUpperCase();
+    if (t.length <= 50 && (t.endsWith(":") || isCaps)) {
+      blocks.push({ type: "h", text: upFirst(t.replace(/:$/, "")) });
+      return;
+    }
+    chunkSentences(t).forEach((chunk) => blocks.push({ type: "p", text: upFirst(chunk) }));
+  });
+  return blocks;
+};
+
 // Presentation only: icon per detail label and shared button styles.
 const DETAIL_ICONS = { Category: LayoutGrid, Group: Layers };
 
@@ -135,7 +211,7 @@ function SectionTitle({ id, eyebrow, children }) {
       {eyebrow && (
         <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">{eyebrow}</p>
       )}
-      <h2 id={id} className="font-heading text-xl font-semibold tracking-tight text-text">
+      <h2 id={id} className="font-heading text-lg font-semibold tracking-tight text-text sm:text-xl">
         {children}
       </h2>
       <span aria-hidden="true" className="mt-2 block h-0.5 w-10 rounded-full bg-thread" />
@@ -228,7 +304,8 @@ export default function Product({ slug: slugProp }) {
   // /wrong-category/wrong-group/slug -> fix the URL (long form only).
   if (
     params.category &&
-    (params.category !== product.category || params.group !== product.group)
+    (params.category !== pathSegment(product.category) ||
+      params.group !== pathSegment(product.group))
   ) {
     return (
       <Navigate
@@ -241,10 +318,10 @@ export default function Product({ slug: slugProp }) {
   return (
     <>
       <AlertPopupHost />
-      <main className="mx-auto w-full max-w-6xl bg-bg px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-6 text-text sm:px-6 md:pb-20 lg:px-8">
+      <main className="mx-auto w-full min-w-0 max-w-6xl overflow-x-clip bg-bg px-4 pb-[calc(10rem+env(safe-area-inset-bottom))] pt-3 text-text sm:px-6 sm:pt-4 md:pb-12 lg:px-8">
         <Breadcrumb product={product} />
 
-        <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-14">
+        <div className="mt-3 grid grid-cols-1 gap-5 sm:mt-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-12">
           <Gallery key={`gallery-${product.$id}`} product={product} />
           <Details
             key={`details-${product.$id}`}
@@ -271,46 +348,61 @@ export default function Product({ slug: slugProp }) {
 /* ------------------------------------------------------------------ */
 
 function Breadcrumb({ product }) {
-  const crumb = "transition-colors hover:text-accent";
+  const crumb =
+    "inline-flex max-w-[8.5rem] items-center rounded-full px-2 py-0.5 text-[13px] text-muted transition-colors hover:bg-surface-alt hover:text-accent sm:max-w-[12rem]";
+  const Sep = () => (
+    <li aria-hidden="true" className="text-muted/50">
+      <ChevronRight size={13} />
+    </li>
+  );
   return (
-    <nav aria-label="Breadcrumb" className="text-sm text-muted">
-      <ol className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <nav aria-label="Breadcrumb">
+      <ol className="flex flex-wrap items-center gap-y-1">
         <li>
           <Link to={PATHS.home} className={crumb}>Home</Link>
         </li>
-        <li aria-hidden="true">/</li>
+        <Sep />
         <li>
           <Link to={PATHS.products} className={crumb}>Products</Link>
         </li>
         {product.category && (
           <>
-            <li aria-hidden="true">/</li>
-            <li>
+            <Sep />
+            <li className="min-w-0">
               <Link
                 to={`${PATHS.products}?category=${encodeURIComponent(product.category)}`}
+                title={product.category}
                 className={crumb}
               >
-                {product.category}
+                <span className="truncate">{product.category}</span>
               </Link>
             </li>
           </>
         )}
         {product.group && (
           <>
-            <li aria-hidden="true">/</li>
-            <li>
+            <Sep />
+            <li className="min-w-0">
               <Link
                 to={`${PATHS.products}?category=${encodeURIComponent(product.category)}&group=${encodeURIComponent(product.group)}`}
+                title={product.group}
                 className={crumb}
               >
-                {product.group}
+                <span className="truncate">{product.group}</span>
               </Link>
             </li>
           </>
         )}
-        <li aria-hidden="true">/</li>
-        <li aria-current="page" className="font-medium text-text">
-          {product.name}
+        <Sep />
+        {/* the current product as a compact label, so a very long name never breaks the layout */}
+        <li aria-current="page" className="min-w-0 max-w-full">
+          <span
+            title={product.name}
+            className="inline-flex max-w-[11rem] items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent sm:max-w-[18rem]"
+          >
+            <Tag size={12} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{product.name}</span>
+          </span>
         </li>
       </ol>
     </nav>
@@ -326,8 +418,6 @@ function Gallery({ product }) {
   const [index, setIndex] = useState(0);
   const [viewerIndex, setViewerIndex] = useState(0);
   const [viewerOpen, setViewerOpen] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const viewerRef = useRef(null);
   useScrollLock(viewerOpen);
 
   const count = images.length;
@@ -335,29 +425,19 @@ function Gallery({ product }) {
     (step) => setIndex((i) => (count ? (i + step + count) % count : 0)),
     [count]
   );
-  const goViewer = (step) => {
-    const next = (viewerIndex + step + count) % count;
-    setViewerIndex(next);
-    setIndex(next);
-    setZoom(1);
-  };
 
   const onKeyDown = (e) => {
-    if (e.key === "ArrowRight") viewerOpen ? goViewer(1) : go(1);
-    if (e.key === "ArrowLeft") viewerOpen ? goViewer(-1) : go(-1);
+    if (viewerOpen) return; // the viewer handles its own keys
+    if (e.key === "ArrowRight") go(1);
+    if (e.key === "ArrowLeft") go(-1);
   };
-
-  useEffect(() => {
-    const dialog = viewerRef.current;
-    if (!dialog) return;
-    if (viewerOpen && !dialog.open) dialog.showModal();
-    if (!viewerOpen && dialog.open) dialog.close();
-  }, [viewerOpen]);
 
   if (count === 0) {
     return (
-      <div className="flex aspect-[4/5] w-full items-center justify-center rounded-lg bg-surface-alt text-sm text-muted">
-        No photos yet
+      <div className="flex aspect-[4/5] w-full flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-border bg-surface-alt p-6 text-center">
+        <NoPhotoArt decorative className="w-full max-w-[17rem]" />
+        <p className="text-sm font-semibold text-text">No photos yet</p>
+        <p className="text-xs text-muted">Photos for this product will appear here.</p>
       </div>
     );
   }
@@ -366,9 +446,9 @@ function Gallery({ product }) {
     <section
       aria-label={`${product.name} photos`}
       onKeyDown={onKeyDown}
-      className="flex flex-col gap-3 lg:sticky lg:top-6 lg:self-start"
+      className="flex w-full min-w-0 max-w-full flex-col gap-2 lg:sticky lg:top-6 lg:self-start"
     >
-      <div className="group relative aspect-[4/5] w-full overflow-hidden rounded-2xl border border-border bg-surface-alt shadow-soft">
+      <div className="group relative aspect-[4/5] w-full max-w-full overflow-hidden rounded-2xl border border-border bg-surface-alt shadow-soft [contain:layout_paint]">
         <div
           className="flex h-full transition-transform duration-500 ease-out motion-reduce:transition-none"
           style={{
@@ -382,7 +462,6 @@ function Gallery({ product }) {
                 type="button"
                 onClick={() => {
                   setViewerIndex(i);
-                  setZoom(1);
                   setViewerOpen(true);
                 }}
                 aria-label={`View photo ${i + 1} of ${count} full screen`}
@@ -411,7 +490,7 @@ function Gallery({ product }) {
       </div>
 
       {count > 1 && (
-        <ul className="flex gap-2 overflow-x-auto pb-1">
+        <ScrollStrip label="All photos" className="max-w-full" listClassName="flex max-w-full gap-2 overflow-x-auto px-1 pb-2">
           {images.map((src, i) => (
             <li key={src} className="shrink-0">
               <button
@@ -429,95 +508,519 @@ function Gallery({ product }) {
               </button>
             </li>
           ))}
-        </ul>
+        </ScrollStrip>
       )}
 
-      <dialog
-        ref={viewerRef}
-        aria-labelledby="product-image-viewer-title"
-        onClose={() => setViewerOpen(false)}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) setViewerOpen(false);
+      {viewerOpen && (
+        <ImageViewer
+          images={images}
+          name={product.name}
+          index={viewerIndex}
+          onIndexChange={(i) => {
+            setViewerIndex(i);
+            setIndex(i);
+          }}
+          onClose={() => setViewerOpen(false)}
+        />
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Thumbnail strip: thin scrollbar, arrow buttons, mouse-wheel scroll  */
+/* ------------------------------------------------------------------ */
+
+const STRIP_CSS = `
+.pv-strip { scrollbar-width: thin; scrollbar-color: var(--strip-thumb) transparent; overscroll-behavior: contain; }
+.pv-strip::-webkit-scrollbar { width: 4px; height: 4px; }
+.pv-strip::-webkit-scrollbar-track { background: transparent; }
+.pv-strip::-webkit-scrollbar-thumb { background: var(--strip-thumb); border-radius: 999px; }
+`;
+
+// verticalFrom: viewport width (px) from which the strip becomes a vertical column (null = always a row)
+function ScrollStrip({ label, innerRef, verticalFrom = null, tone = "light", className = "", listClassName = "", children }) {
+  const localRef = useRef(null);
+  const [vertical, setVertical] = useState(() =>
+    verticalFrom != null && typeof window !== "undefined" ? window.matchMedia(`(min-width: ${verticalFrom}px)`).matches : false
+  );
+  const [edge, setEdge] = useState({ start: false, end: false });
+
+  useEffect(() => {
+    if (verticalFrom == null) return undefined;
+    const mq = window.matchMedia(`(min-width: ${verticalFrom}px)`);
+    const onChange = () => setVertical(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [verticalFrom]);
+
+  const measure = useCallback(() => {
+    const el = localRef.current;
+    if (!el) return;
+    const pos = vertical ? el.scrollTop : el.scrollLeft;
+    const max = vertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+    const next = { start: pos > 2, end: pos < max - 2 };
+    setEdge((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+  }, [vertical]);
+
+  // re-measure whenever the content or the size changes
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el) return undefined;
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    [...el.children].forEach((c) => ro?.observe(c));
+    return () => {
+      el.removeEventListener("scroll", measure);
+      ro?.disconnect();
+    };
+  }, [measure, children]);
+
+  // mouse wheel: a row moves sideways, a column moves up and down
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+      const raw = vertical ? e.deltaY : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const d = raw * unit;
+      if (!d) return;
+      const pos = vertical ? el.scrollTop : el.scrollLeft;
+      const max = vertical ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth;
+      if (max <= 1) return;
+      if ((d < 0 && pos <= 0) || (d > 0 && pos >= max - 1)) return; // at the end: let the page scroll
+      e.preventDefault();
+      e.stopPropagation();
+      el.scrollBy({ [vertical ? "top" : "left"]: d, behavior: "auto" });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [vertical]);
+
+  const nudge = (dir) => {
+    const el = localRef.current;
+    if (!el) return;
+    const step = (vertical ? el.clientHeight : el.clientWidth) * 0.8;
+    el.scrollBy({ [vertical ? "top" : "left"]: dir * step, behavior: "smooth" });
+  };
+
+  const dark = tone === "dark";
+  const arrow = `absolute z-10 grid size-7 place-items-center rounded-full border shadow-sm backdrop-blur transition-opacity duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+    dark ? "border-white/20 bg-black/60 text-white hover:bg-black/80 focus-visible:outline-white" : "border-border bg-surface/95 text-text hover:bg-surface-alt focus-visible:outline-accent"
+  }`;
+  const startPos = vertical ? "left-1/2 top-1 -translate-x-1/2" : "left-1 top-1/2 -translate-y-1/2";
+  const endPos = vertical ? "bottom-1 left-1/2 -translate-x-1/2" : "right-1 top-1/2 -translate-y-1/2";
+  const thumbColor = dark ? "rgba(255,255,255,0.35)" : "color-mix(in srgb, var(--text) 35%, transparent)";
+
+  return (
+    <div className={`relative ${className}`} style={{ "--strip-thumb": thumbColor }}>
+      <style>{STRIP_CSS}</style>
+      <ul
+        ref={(node) => {
+          localRef.current = node;
+          if (innerRef) innerRef.current = node;
         }}
-        className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 bg-black/95 p-4 text-white backdrop:bg-black/90 sm:p-6"
+        aria-label={label}
+        className={`pv-strip relative ${listClassName}`}
       >
-        <div className="flex h-full flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-4">
-            <h2 id="product-image-viewer-title" className="sr-only">
-              {product.name} photo viewer
+        {children}
+      </ul>
+      <button
+        type="button"
+        onClick={() => nudge(-1)}
+        aria-label={vertical ? "Scroll photos up" : "Scroll photos left"}
+        tabIndex={edge.start ? 0 : -1}
+        className={`${arrow} ${startPos} ${edge.start ? "opacity-100" : "pointer-events-none opacity-0"}`}
+      >
+        {vertical ? <ChevronDown size={16} className="rotate-180" aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}
+      </button>
+      <button
+        type="button"
+        onClick={() => nudge(1)}
+        aria-label={vertical ? "Scroll photos down" : "Scroll photos right"}
+        tabIndex={edge.end ? 0 : -1}
+        className={`${arrow} ${endPos} ${edge.end ? "opacity-100" : "pointer-events-none opacity-0"}`}
+      >
+        {vertical ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* full-screen image viewer                                            */
+/* wheel / pinch / double-tap zoom, drag to pan, swipe, thumbnails     */
+/* ------------------------------------------------------------------ */
+
+const VIEWER_MIN = 1;
+const VIEWER_MAX = 5;
+const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const VIEWER_CSS = `
+@keyframes pv-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pv-fade { animation: none !important; } }
+`;
+
+function ImageViewer({ images, name, index, onIndexChange, onClose }) {
+  const count = images.length;
+  const dialogRef = useRef(null);
+  const stageRef = useRef(null);
+  const imgRef = useRef(null);
+  const listRef = useRef(null);
+  const thumbRefs = useRef([]);
+  const pointers = useRef(new Map());
+  const gesture = useRef(null);
+  const lastTap = useRef({ t: 0, x: 0, y: 0 });
+  const uiTimer = useRef(null);
+  const viewRef = useRef({ s: 1, x: 0, y: 0 });
+  const [view, setView] = useState(viewRef.current);
+  const [animate, setAnimate] = useState(false);
+  const [uiHidden, setUiHidden] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  // open as a native modal dialog (focus trap + Escape) and give focus back when it closes.
+  // Do NOT call dialog.close() in the cleanup: it fires a `close` event that would call onClose
+  // and shut the viewer straight after opening it (React StrictMode runs the cleanup once in dev).
+  // Removing the element from the page closes a modal dialog on its own.
+  const openerRef = useRef(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!openerRef.current) openerRef.current = document.activeElement;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => {
+      window.clearTimeout(uiTimer.current);
+    };
+  }, []);
+  useEffect(() => () => {
+    const opener = openerRef.current;
+    window.setTimeout(() => opener?.isConnected && opener.focus?.(), 0);
+  }, []);
+
+  // keep the image inside the screen: no panning when it fits, limited panning when zoomed
+  const commit = useCallback((next, smooth = false) => {
+    const stage = stageRef.current;
+    const img = imgRef.current;
+    const s = clampNum(next.s, VIEWER_MIN, VIEWER_MAX);
+    let x = next.x;
+    let y = next.y;
+    if (!stage || !img || s <= 1.001) {
+      x = 0;
+      y = 0;
+    } else {
+      const maxX = Math.max(0, (img.offsetWidth * s - stage.clientWidth) / 2);
+      const maxY = Math.max(0, (img.offsetHeight * s - stage.clientHeight) / 2);
+      x = clampNum(x, -maxX, maxX);
+      y = clampNum(y, -maxY, maxY);
+    }
+    const v = { s: s <= 1.001 ? 1 : s, x, y };
+    viewRef.current = v;
+    setView(v);
+    setAnimate(smooth);
+  }, []);
+
+  // zoom so that the point `anchor` (where the gesture started) ends up under `m` (where it is now)
+  const zoomTo = useCallback((nextScale, mx, my, base, ax, ay, smooth = false) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const s2 = clampNum(nextScale, VIEWER_MIN, VIEWER_MAX);
+    const k = s2 / base.s;
+    commit({ s: s2, x: mx - cx - (ax - cx - base.x) * k, y: my - cy - (ay - cy - base.y) * k }, smooth);
+  }, [commit]);
+
+  // wheel / touch zoom hides the controls for a moment so the picture is fully visible
+  const pokeUi = useCallback(() => {
+    setUiHidden(true);
+    window.clearTimeout(uiTimer.current);
+    uiTimer.current = window.setTimeout(() => setUiHidden(false), 1300);
+  }, []);
+
+  const zoomBy = useCallback((factor) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const base = viewRef.current;
+    zoomTo(base.s * factor, cx, cy, base, cx, cy, true);
+  }, [zoomTo]);
+
+  const resetZoom = useCallback(() => commit({ s: 1, x: 0, y: 0 }, true), [commit]);
+  const go = useCallback((step) => onIndexChange((index + step + count) % count), [count, index, onIndexChange]);
+
+  // mouse wheel / trackpad pinch (needs a non-passive listener to stop the page from scrolling)
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+      const factor = Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.01 : 0.002));
+      const base = viewRef.current;
+      zoomTo(base.s * factor, e.clientX, e.clientY, base, e.clientX, e.clientY, false);
+      pokeUi();
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [zoomTo, pokeUi]);
+
+  // new photo: reset zoom, preload the neighbours, keep its thumbnail in view
+  useEffect(() => {
+    viewRef.current = { s: 1, x: 0, y: 0 };
+    setView(viewRef.current);
+    setLoaded(Boolean(imgRef.current?.complete && imgRef.current.naturalWidth));
+    [index + 1, index - 1].forEach((i) => {
+      const src = images[(i + count) % count];
+      if (src) new Image().src = src;
+    });
+    const list = listRef.current;
+    const el = thumbRefs.current[index];
+    if (list && el) {
+      list.scrollTo({
+        left: el.offsetLeft - (list.clientWidth - el.offsetWidth) / 2,
+        top: el.offsetTop - (list.clientHeight - el.offsetHeight) / 2,
+        behavior: "smooth",
+      });
+    }
+  }, [index, images, count]);
+
+  /* ----- touch + mouse gestures (pointer events) ----- */
+
+  const onPointerDown = (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = [...pointers.current.values()];
+    if (pts.length === 2) {
+      const [a, b] = pts;
+      gesture.current = {
+        mode: "pinch",
+        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        mx: (a.x + b.x) / 2,
+        my: (a.y + b.y) / 2,
+        base: { ...viewRef.current },
+      };
+    } else if (pts.length === 1) {
+      gesture.current = { mode: "drag", sx: e.clientX, sy: e.clientY, base: { ...viewRef.current }, moved: false };
+      setDragging(viewRef.current.s > 1);
+    }
+  };
+
+  const onPointerMove = (e) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    if (!g) return;
+    if (g.mode === "pinch" && pointers.current.size >= 2) {
+      const [a, b] = [...pointers.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      zoomTo(g.base.s * (dist / g.dist), (a.x + b.x) / 2, (a.y + b.y) / 2, g.base, g.mx, g.my, false);
+      pokeUi();
+    } else if (g.mode === "drag") {
+      const dx = e.clientX - g.sx;
+      const dy = e.clientY - g.sy;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) g.moved = true;
+      if (g.base.s > 1.001) {
+        commit({ s: g.base.s, x: g.base.x + dx, y: g.base.y + dy });
+        if (g.moved) pokeUi();
+      }
+    }
+  };
+
+  const onPointerEnd = (e) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.delete(e.pointerId);
+    const g = gesture.current;
+    const rest = [...pointers.current.values()];
+    if (!g) return;
+
+    if (g.mode === "pinch") {
+      if (rest.length === 1) {
+        // one finger left: carry on as a pan, never as a tap
+        gesture.current = { mode: "drag", sx: rest[0].x, sy: rest[0].y, base: { ...viewRef.current }, moved: true };
+      } else if (rest.length === 0) {
+        gesture.current = null;
+        if (viewRef.current.s < 1.03) commit({ s: 1, x: 0, y: 0 }, true);
+      }
+      return;
+    }
+
+    if (rest.length > 0) return;
+    gesture.current = null;
+    setDragging(false);
+    if (e.type === "pointercancel") return;
+
+    const dx = e.clientX - g.sx;
+    const dy = e.clientY - g.sy;
+    // swipe left / right to change photo (only when not zoomed in)
+    if (viewRef.current.s <= 1.001 && count > 1 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      go(dx < 0 ? 1 : -1);
+      return;
+    }
+    if (g.moved) return;
+
+    // double tap / double click: zoom to the tapped spot, or back out
+    const now = Date.now();
+    const lt = lastTap.current;
+    if (now - lt.t < 320 && Math.hypot(e.clientX - lt.x, e.clientY - lt.y) < 32) {
+      lastTap.current = { t: 0, x: 0, y: 0 };
+      const base = viewRef.current;
+      if (base.s > 1.001) commit({ s: 1, x: 0, y: 0 }, true);
+      else zoomTo(2.5, e.clientX, e.clientY, base, e.clientX, e.clientY, true);
+    } else {
+      lastTap.current = { t: now, x: e.clientX, y: e.clientY };
+    }
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "ArrowRight") go(1);
+    else if (e.key === "ArrowLeft") go(-1);
+    else if (e.key === "+" || e.key === "=") zoomBy(1.4);
+    else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.4);
+    else if (e.key === "0") resetZoom();
+  };
+
+  const ui = `transition-opacity duration-300 ${uiHidden ? "pointer-events-none opacity-0" : "opacity-100"}`;
+  const round = "grid shrink-0 place-items-center rounded-full bg-white/10 transition hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:opacity-40";
+  const zoomed = view.s > 1.001;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="product-image-viewer-title"
+      onClose={onClose}
+      onKeyDown={onKeyDown}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden border-0 bg-black/95 p-0 text-white backdrop:bg-black/90"
+    >
+      <style>{VIEWER_CSS}</style>
+      <div className="flex h-full flex-col pb-[env(safe-area-inset-bottom)]">
+        {/* top bar */}
+        <div className={`flex shrink-0 items-center gap-3 px-3 pb-2 pt-[calc(env(safe-area-inset-top)+0.5rem)] sm:px-5 sm:pt-[calc(env(safe-area-inset-top)+0.75rem)] ${ui}`}>
+          <div className="min-w-0 flex-1">
+            <h2 id="product-image-viewer-title" className="truncate text-sm font-medium">
+              {name}
             </h2>
-            <p className="text-sm text-white/75">{viewerIndex + 1} / {count}</p>
+            <p className="text-xs tabular-nums text-white/60">Photo {index + 1} of {count}</p>
+          </div>
+          <div className="flex items-center gap-1 rounded-full bg-white/10 p-1" role="group" aria-label="Zoom">
+            <button type="button" onClick={() => zoomBy(1 / 1.4)} disabled={view.s <= 1.001} aria-label="Zoom out" className={`${round} size-8 sm:size-9`}>
+              <ZoomOut size={17} aria-hidden="true" />
+            </button>
             <button
               type="button"
-              onClick={() => setViewerOpen(false)}
-              aria-label="Close image viewer"
-              className="grid size-10 shrink-0 place-items-center rounded-full bg-white/10 transition hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+              onClick={resetZoom}
+              disabled={!zoomed}
+              aria-label="Reset zoom"
+              title="Reset zoom"
+              className="min-w-11 rounded-full px-1 text-center text-xs font-medium tabular-nums transition hover:bg-white/10 disabled:cursor-default disabled:hover:bg-transparent sm:min-w-12 sm:text-sm"
             >
-              <X size={20} aria-hidden="true" />
+              {Math.round(view.s * 100)}%
+            </button>
+            <button type="button" onClick={() => zoomBy(1.4)} disabled={view.s >= VIEWER_MAX - 0.01} aria-label="Zoom in" className={`${round} size-8 sm:size-9`}>
+              <ZoomIn size={17} aria-hidden="true" />
             </button>
           </div>
-          <div className="grid min-h-0 flex-1 place-items-center overflow-hidden py-3">
-            <button
-              type="button"
-              onClick={() => setZoom((value) => value >= 3 ? 1 : Math.min(3, value + 0.5))}
-              aria-label={zoom >= 3 ? "Reset image zoom" : "Zoom image in"}
-              title={zoom >= 3 ? "Click to reset zoom" : "Click to zoom in"}
-              className="grid h-full w-full place-items-center overflow-hidden cursor-zoom-in focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+          <button type="button" onClick={onClose} aria-label="Close image viewer" className={`${round} size-9 sm:size-10`}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          {/* thumbnails: a column on the left on tablets and desktops, a row at the bottom on phones */}
+          {count > 1 && (
+            <ScrollStrip
+              innerRef={listRef}
+              label="All photos"
+              verticalFrom={768}
+              tone="dark"
+              className={`order-last shrink-0 md:order-first md:min-h-0 md:w-24 lg:w-28 ${ui}`}
+              listClassName="flex gap-2 overflow-x-auto px-3 py-2 max-md:[&>li:first-child]:ml-auto max-md:[&>li:last-child]:mr-auto md:absolute md:inset-0 md:flex-col md:overflow-y-auto md:overflow-x-hidden md:px-3 md:py-3"
             >
-              <img
-                src={images[viewerIndex]}
-                alt={`${product.name}, photo ${viewerIndex + 1} of ${count}`}
-                style={{ transform: `scale(${zoom})` }}
-                className={`max-h-[82dvh] max-w-[90vw] object-contain transition-transform duration-200 motion-reduce:transition-none ${
-                  zoom >= 3 ? "cursor-zoom-out" : "cursor-zoom-in"
-                }`}
-              />
-            </button>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+              {images.map((src, i) => (
+                <li key={src} ref={(el) => { thumbRefs.current[i] = el; }} className="shrink-0 md:w-full">
+                  <button
+                    type="button"
+                    onClick={() => onIndexChange(i)}
+                    aria-label={`Show photo ${i + 1}`}
+                    aria-current={i === index}
+                    className={`block aspect-[4/5] h-14 overflow-hidden rounded-lg border-2 transition-all duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white sm:h-16 md:h-auto md:w-full ${
+                      i === index ? "border-white" : "border-transparent opacity-60 hover:opacity-100"
+                    }`}
+                  >
+                    <img src={src} alt="" draggable={false} className="h-full w-full object-cover" loading="lazy" />
+                  </button>
+                </li>
+              ))}
+            </ScrollStrip>
+          )}
+
+          <div className="relative min-h-0 min-w-0 flex-1">
+            <div
+              ref={stageRef}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerEnd}
+              onPointerCancel={onPointerEnd}
+              className={`absolute inset-0 touch-none select-none overflow-hidden ${
+                zoomed ? (dragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"
+              }`}
+            >
+              <div className="absolute inset-0 flex items-center justify-center p-2 sm:p-4">
+                {!loaded && <Loader2 size={28} className="absolute animate-spin text-white/70" aria-hidden="true" />}
+                <img
+                  key={index}
+                  ref={imgRef}
+                  src={images[index]}
+                  alt={`${name}, photo ${index + 1} of ${count}`}
+                  draggable={false}
+                  onLoad={() => setLoaded(true)}
+                  className="pv-fade max-h-full max-w-full object-contain will-change-transform"
+                  style={{
+                    transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.s})`,
+                    transition: animate ? "transform 220ms ease-out" : "none",
+                    animation: "pv-fade 250ms ease-out",
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* arrows sit beside the stage (not inside it) so their clicks are never captured by the gestures */}
             {count > 1 && (
               <>
                 <button
                   type="button"
-                  onClick={() => goViewer(-1)}
+                  onClick={() => go(-1)}
                   aria-label="Previous photo"
-                  className="rounded-full bg-white/10 px-4 py-2 text-sm transition hover:bg-white/20"
+                  className={`${round} absolute left-2 top-1/2 size-10 -translate-y-1/2 border border-white/15 bg-black/50 backdrop-blur hover:bg-black/70 sm:left-4 sm:size-12 ${ui}`}
                 >
-                  Previous
+                  <ChevronLeft size={22} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => goViewer(1)}
+                  onClick={() => go(1)}
                   aria-label="Next photo"
-                  className="rounded-full bg-white/10 px-4 py-2 text-sm transition hover:bg-white/20"
+                  className={`${round} absolute right-2 top-1/2 size-10 -translate-y-1/2 border border-white/15 bg-black/50 backdrop-blur hover:bg-black/70 sm:right-4 sm:size-12 ${ui}`}
                 >
-                  Next
+                  <ChevronRight size={22} aria-hidden="true" />
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => setZoom((value) => Math.max(1, value - 0.5))}
-              disabled={zoom <= 1}
-              aria-label="Zoom out"
-              className="grid size-10 place-items-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-40"
+            <p
+              className={`pointer-events-none absolute bottom-2 left-1/2 max-w-[90%] -translate-x-1/2 truncate rounded-full bg-black/55 px-3 py-1 text-[11px] text-white/80 transition-opacity duration-300 ${
+                zoomed || uiHidden ? "opacity-0" : "opacity-100"
+              }`}
             >
-              <ZoomOut size={18} aria-hidden="true" />
-            </button>
-            <span className="min-w-12 text-center text-sm tabular-nums">{Math.round(zoom * 100)}%</span>
-            <button
-              type="button"
-              onClick={() => setZoom((value) => Math.min(3, value + 0.5))}
-              disabled={zoom >= 3}
-              aria-label="Zoom in"
-              className="grid size-10 place-items-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-40"
-            >
-              <ZoomIn size={18} aria-hidden="true" />
-            </button>
+              Scroll, pinch or double-tap to zoom
+            </p>
           </div>
         </div>
-      </dialog>
-    </section>
+      </div>
+    </dialog>
   );
 }
 
@@ -564,7 +1067,7 @@ function ProductRating({ product, summary }) {
   const rating = Number(summary ? summary.average : product.ratingAverage) || 0;
 
   return (
-    <div className="mb-4 inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 self-start rounded-full border border-border bg-surface px-3.5 py-1.5 shadow-soft">
+    <div className="mb-2 inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 self-start rounded-full border border-border bg-surface px-3.5 py-1.5 shadow-soft">
       <StarRating
         rating={rating}
         label={count ? `${rating.toFixed(1)} out of 5 stars` : "No ratings yet"}
@@ -779,10 +1282,10 @@ function Details({ product, ratingSummary }) {
   ].filter(Boolean);
 
   return (
-    <section className="flex flex-col">
+    <section className="flex min-w-0 flex-col">
       <ProductRating product={product} summary={ratingSummary} />
       <div className="flex items-start justify-between gap-3">
-        <h1 className="min-w-0 font-display text-4xl font-bold leading-tight text-text sm:text-5xl">
+        <h1 className="min-w-0 break-words font-display text-3xl font-bold leading-tight text-text [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">
           {product.name}
         </h1>
         <div className="relative flex shrink-0 gap-2" ref={shareMenuRef}>
@@ -897,7 +1400,7 @@ function Details({ product, ratingSummary }) {
       {copyError && <p role="alert" className="mt-1 text-xs text-error">Could not copy the link. Please copy it from the address bar.</p>}
 
       {/* price */}
-      <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="mt-2.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="text-3xl font-semibold tabular-nums text-text">
           {pricing.sale ? money(price) : product.priceFormat || money(price)}
         </span>
@@ -926,7 +1429,7 @@ function Details({ product, ratingSummary }) {
       {/* stock */}
       <p
         role="status"
-        className={`mt-5 text-sm font-medium ${
+        className={`mt-3 inline-flex items-center gap-2 self-start rounded-full border border-border bg-surface px-3 py-1 text-sm font-medium ${
           !inStock
             ? "text-error"
             : lowStock
@@ -934,6 +1437,7 @@ function Details({ product, ratingSummary }) {
               : "text-success"
         }`}
       >
+        <span aria-hidden="true" className={`size-2 rounded-full bg-current ${lowStock ? "animate-pulse" : ""}`} />
         {!inStock
           ? "Out of stock"
           : product.isCustom === true
@@ -945,12 +1449,12 @@ function Details({ product, ratingSummary }) {
 
       {/* buy box */}
       {product.isCustom === true ? (
-        <button type="button" onClick={openCustomOrder} disabled={!inStock} className="mt-4 hidden h-12 w-full rounded-md bg-accent px-6 font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:block">
+        <button type="button" onClick={openCustomOrder} disabled={!inStock} className="mt-3 hidden h-12 w-full rounded-md bg-accent px-6 font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:block">
           {inStock ? "Customize" : "Out of stock"}
         </button>
       ) : (
       <>
-      <div className="mt-4 hidden flex-wrap items-stretch gap-3 md:flex">
+      <div className="mt-3 hidden flex-wrap items-stretch gap-3 md:flex">
         {!needsDesign && (
         <div
           className="flex items-center rounded-md border border-border bg-surface"
@@ -1020,27 +1524,29 @@ function Details({ product, ratingSummary }) {
       </>
       )}
 
+      {/* mobile buy bar: two full-width rows with no empty space; it slides away when the reviews come into view */}
       <div
         aria-hidden={reviewsReached}
         inert={reviewsReached}
-        className={`fixed inset-x-0 bottom-0 z-[45] border-t border-border bg-surface px-3 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] shadow-[0_-8px_24px_rgba(0,0,0,0.12)] transition-transform duration-300 ease-out motion-reduce:transition-none md:hidden ${
+        className={`fixed inset-x-0 bottom-0 z-[45] rounded-t-2xl border-t border-border bg-surface/95 px-3 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] shadow-[0_-10px_30px_rgba(0,0,0,0.14)] backdrop-blur transition-transform duration-300 ease-out motion-reduce:transition-none md:hidden ${
           reviewsReached ? "pointer-events-none translate-y-full" : "translate-y-0"
         }`}
       >
-        <div className="mx-auto flex max-w-lg flex-col gap-2">
-          <div className="flex items-center gap-2">
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-2">
+          {/* row 1: quantity + wishlist + add to cart (the last item always stretches to fill the row) */}
+          <div className="flex items-stretch gap-2">
             {product.isCustom !== true && !needsDesign && (
-              <div className="flex h-11 shrink-0 items-center rounded-md border border-border bg-bg" role="group" aria-label="Quantity">
+              <div className="flex h-11 shrink-0 items-center rounded-lg border border-border bg-bg" role="group" aria-label="Quantity">
                 <button
                   type="button"
                   onClick={() => step(-1)}
                   disabled={!inStock || qty <= 1}
                   aria-label="Decrease quantity"
-                  className="h-full w-9 text-lg text-text disabled:opacity-40"
+                  className="h-full w-9 text-lg text-text transition-colors active:bg-surface-alt disabled:opacity-40"
                 >
                   −
                 </button>
-                <span className="w-7 text-center text-sm tabular-nums text-text" aria-live="polite">
+                <span className="w-7 text-center text-sm font-semibold tabular-nums text-text" aria-live="polite">
                   {qty}
                 </span>
                 <button
@@ -1048,7 +1554,7 @@ function Details({ product, ratingSummary }) {
                   onClick={() => step(1)}
                   disabled={!inStock || qty >= maxQty}
                   aria-label="Increase quantity"
-                  className="h-full w-9 text-lg text-text disabled:opacity-40"
+                  className="h-full w-9 text-lg text-text transition-colors active:bg-surface-alt disabled:opacity-40"
                 >
                   +
                 </button>
@@ -1059,27 +1565,38 @@ function Details({ product, ratingSummary }) {
               onClick={handleWish}
               aria-pressed={wished}
               aria-label={wished ? "Remove from wishlist" : "Save to wishlist"}
-              className="grid size-11 shrink-0 place-items-center rounded-md border border-border text-text transition hover:border-accent hover:text-accent"
+              className={`inline-flex h-11 items-center justify-center gap-2 rounded-lg border text-sm font-semibold transition-all duration-200 active:scale-95 motion-reduce:transition-none ${
+                product.isCustom === true ? "min-w-0 flex-1 px-3" : "w-11 shrink-0"
+              } ${
+                wished
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-border bg-bg text-text hover:border-accent hover:text-accent"
+              }`}
             >
               <Heart size={19} fill={wished ? "currentColor" : "none"} aria-hidden="true" />
+              {product.isCustom === true && <span className="truncate">{wished ? "Saved to wishlist" : "Save to wishlist"}</span>}
             </button>
             {product.isCustom !== true && (
-                <button
-                  type="button"
-                  onClick={handleAdd}
-                  disabled={!inStock || atLimit || updating}
-                  aria-label={!inStock ? "Out of stock" : atLimit ? "Maximum in your cart" : updating ? "Adding to cart" : added ? "Added to cart" : "Add to cart"}
-                  className="grid size-11 shrink-0 place-items-center rounded-md bg-brown text-on-brown transition hover:bg-brown-hover disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ShoppingCart size={19} aria-hidden="true" />
-                </button>
+              <button
+                type="button"
+                onClick={handleAdd}
+                disabled={!inStock || atLimit || updating}
+                aria-label={!inStock ? "Out of stock" : atLimit ? "Maximum in your cart" : updating ? "Adding to cart" : added ? "Added to cart" : "Add to cart"}
+                className="inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg bg-brown px-3 text-sm font-semibold text-on-brown transition-all duration-200 hover:bg-brown-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
+              >
+                {added ? <Check size={18} aria-hidden="true" /> : <ShoppingCart size={18} aria-hidden="true" />}
+                <span className="truncate">
+                  {!inStock ? "Out of stock" : atLimit ? "Max in cart" : updating ? "Adding…" : added ? "Added" : "Add to cart"}
+                </span>
+              </button>
             )}
           </div>
+          {/* row 2: one full-width button with the price */}
           <button
             type="button"
             onClick={product.isCustom === true ? openCustomOrder : openCheckout}
             disabled={!inStock || (product.isCustom !== true && qty > room)}
-            className="h-11 w-full min-w-0 rounded-md bg-accent px-3 text-sm font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="h-12 w-full min-w-0 truncate rounded-lg bg-accent px-3 text-sm font-semibold tabular-nums text-on-accent transition-all duration-200 hover:bg-accent-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
           >
             {product.isCustom === true
               ? (inStock ? "Customize" : "Out of stock")
@@ -1089,6 +1606,8 @@ function Details({ product, ratingSummary }) {
           </button>
         </div>
       </div>
+
+      <DeliveryInfo product={product} />
 
       {product.isCustom !== true && inCart > 0 && (
         <p className="mt-3 text-sm text-muted">
@@ -1103,32 +1622,30 @@ function Details({ product, ratingSummary }) {
 
       {/* description */}
       {product.description && (
-        <section className="mt-10 border-t border-border pt-8" aria-labelledby="product-description-heading">
+        <section className="mt-6 border-t border-border pt-5" aria-labelledby="product-description-heading">
           <SectionTitle id="product-description-heading" eyebrow="The story">
             About this product
           </SectionTitle>
-          <p className="mt-4 max-w-prose whitespace-pre-line text-[15px] leading-7 text-muted sm:text-base sm:leading-8">
-            {product.description}
-          </p>
+          <ExpandableDescription text={product.description} />
         </section>
       )}
 
       {/* product categories */}
       {categories.length > 0 && (
-        <section className="mt-10 border-t border-border pt-8" aria-labelledby="product-details-heading">
+        <section className="mt-6 border-t border-border pt-5" aria-labelledby="product-details-heading">
           <SectionTitle id="product-details-heading" eyebrow="At a glance">
             Product details
           </SectionTitle>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
             {categories.map(({ label, value, to }) => {
               const DetailIcon = DETAIL_ICONS[label] || Tag;
               return (
                 <Link
                   key={label}
                   to={to}
-                  className="group flex items-center gap-3 rounded-2xl border border-border bg-surface p-3.5 shadow-soft transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/50 hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+                  className="group flex items-center gap-3 rounded-2xl border border-border bg-surface p-3 shadow-soft transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/50 hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0"
                 >
-                  <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent transition-colors group-hover:bg-accent group-hover:text-on-accent">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent transition-colors group-hover:bg-accent group-hover:text-on-accent">
                     <DetailIcon size={20} aria-hidden="true" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -1149,11 +1666,11 @@ function Details({ product, ratingSummary }) {
 
       {/* tags */}
       {product.tags?.length > 0 && (
-        <section className="mt-10 border-t border-border pt-8" aria-labelledby="product-keywords-heading">
+        <section className="mt-6 border-t border-border pt-5" aria-labelledby="product-keywords-heading">
           <SectionTitle id="product-keywords-heading" eyebrow="Keep exploring">
             Explore by keyword
           </SectionTitle>
-          <ul className="mt-4 flex flex-wrap gap-2">
+          <ul className="mt-3 flex flex-wrap gap-2">
             {product.tags.map((t, i) => (
               <li key={`${i}-${t}`}>
                 <Link
@@ -1195,6 +1712,187 @@ function Details({ product, ratingSummary }) {
 /* related                                                             */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* description (formatted, with See more / See less)                   */
+/* ------------------------------------------------------------------ */
+
+const DESC_COLLAPSED_PX = 168;
+
+function ExpandableDescription({ text }) {
+  const blocks = useMemo(() => formatDescription(text), [text]);
+  const regionId = useId();
+  const wrapRef = useRef(null);
+  const innerRef = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [fullHeight, setFullHeight] = useState(DESC_COLLAPSED_PX);
+  const [overflowing, setOverflowing] = useState(false);
+
+  // measure the real height of the text, and again whenever it reflows (rotation, resize)
+  useLayoutEffect(() => {
+    const el = innerRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      setFullHeight(el.offsetHeight);
+      setOverflowing(el.offsetHeight > DESC_COLLAPSED_PX + 40);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [blocks]);
+
+  const toggle = () => {
+    if (open && wrapRef.current && wrapRef.current.getBoundingClientRect().top < 0) {
+      wrapRef.current.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    setOpen((value) => !value);
+  };
+
+  const collapsed = overflowing && !open;
+
+  return (
+    <div ref={wrapRef} className="mt-3 scroll-mt-4">
+      <div
+        id={regionId}
+        className="relative overflow-hidden transition-[max-height] duration-300 ease-out motion-reduce:transition-none"
+        style={{ maxHeight: overflowing ? (open ? fullHeight : DESC_COLLAPSED_PX) : undefined }}
+      >
+        <div ref={innerRef} className="max-w-prose space-y-3 break-words [overflow-wrap:anywhere]">
+          {blocks.map((block, i) => {
+            if (block.type === "h") {
+              return (
+                <h3 key={i} className="pt-1 text-xs font-semibold uppercase tracking-[0.14em] text-text">
+                  {block.text}
+                </h3>
+              );
+            }
+            if (block.type === "list") {
+              const List = block.ordered ? "ol" : "ul";
+              return (
+                <List key={i} className="space-y-1.5">
+                  {block.items.map((item, j) => (
+                    <li key={j} className="flex gap-2.5 text-[15px] leading-6 text-muted">
+                      {block.ordered ? (
+                        <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent">
+                          {j + 1}
+                        </span>
+                      ) : (
+                        <span aria-hidden="true" className="mt-2.5 size-1.5 shrink-0 rounded-full bg-accent" />
+                      )}
+                      <span className="min-w-0">{item}</span>
+                    </li>
+                  ))}
+                </List>
+              );
+            }
+            if (block.type === "kv") {
+              return (
+                <dl key={i} className="overflow-hidden rounded-xl border border-border bg-surface">
+                  {block.rows.map((row, j) => (
+                    <div
+                      key={j}
+                      className="grid grid-cols-[minmax(5.5rem,36%)_minmax(0,1fr)] gap-x-3 border-b border-border/70 px-3 py-2 text-sm last:border-b-0"
+                    >
+                      <dt className="font-medium text-muted">{row.label}</dt>
+                      <dd className="text-text">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              );
+            }
+            return (
+              <p key={i} className="text-[15px] leading-7 text-muted sm:text-base sm:leading-7">
+                {block.text}
+              </p>
+            );
+          })}
+        </div>
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-bg to-transparent transition-opacity duration-300 ${
+            collapsed ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      </div>
+      {overflowing && (
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={open}
+          aria-controls={regionId}
+          className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-1.5 text-sm font-medium text-accent transition-colors hover:border-accent/60 hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          {open ? "See less" : "See more"}
+          <ChevronDown size={16} aria-hidden="true" className={`transition-transform duration-300 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* delivery & payment details                                         */
+/* ------------------------------------------------------------------ */
+
+function DeliveryInfo({ product }) {
+  const has = (v) => v != null && String(v).trim() !== "";
+  const charges = has(product.deliveryCharges) ? Number(product.deliveryCharges) : null;
+  const advance = Number(product.priceAdvance) || 0;
+  const cod = Number(product.priceCOD) || 0;
+  const sold = Number(product.sold) || 0;
+
+  const rows = [
+    has(product.deliveryTime) && { Icon: Clock, label: "Delivery time", value: String(product.deliveryTime) },
+    has(product.deliveryFrom) && { Icon: Package, label: "Ships from", value: String(product.deliveryFrom) },
+    charges != null && Number.isFinite(charges) && {
+      Icon: Truck,
+      label: "Delivery charges",
+      value: charges > 0 ? money(charges) : "Free",
+    },
+    advance > 0 && { Icon: Wallet, label: "Advance payment", value: money(advance) },
+    cod > 0 && { Icon: Banknote, label: "Cash on delivery price", value: money(cod) },
+    product.isCustom !== true && sold > 0 && { Icon: Flame, label: "Sold so far", value: sold.toLocaleString("en-PK") },
+  ].filter(Boolean);
+
+  const instructions = product.isCustom === true && has(product.customDetails) ? String(product.customDetails) : "";
+  if (!rows.length && !instructions) return null;
+
+  return (
+    <section className="mt-4" aria-labelledby="product-delivery-heading">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="product-delivery-heading" className="text-sm font-semibold text-text">
+          {rows.length ? "Delivery & payment" : "Order instructions"}
+        </h2>
+        {rows.length > 0 && <DeliveryArt decorative className="h-11 w-auto shrink-0 sm:h-12" />}
+      </div>
+      {rows.length > 0 && (
+        <ul className="mt-1.5 grid grid-cols-2 gap-2">
+          {rows.map(({ Icon, label, value }) => (
+            <li
+              key={label}
+              className="flex min-w-0 items-center gap-2.5 rounded-xl border border-border bg-surface px-2.5 py-2 [&:last-child:nth-child(odd)]:col-span-2"
+            >
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
+                <Icon size={18} aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">{label}</span>
+                <span className="block break-words text-sm font-medium leading-snug text-text">{value}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {instructions && (
+        <p className={`mt-2 whitespace-pre-line break-words rounded-lg border-l-2 border-accent bg-accent-soft/60 px-3 py-2 text-sm leading-6 text-text [overflow-wrap:anywhere]`}>
+          {instructions}
+        </p>
+      )}
+    </section>
+  );
+}
+
 // One related product, with the same cart / wishlist buttons as the shop grid.
 function RelatedCard({ product, index }) {
   const dispatch = useDispatch();
@@ -1221,14 +1919,14 @@ function RelatedCard({ product, index }) {
 function Related({ items }) {
   const uniqueItems = [...new Map(items.map((item) => [item.$id, item])).values()];
   return (
-    <section className="mt-16" aria-labelledby="related-heading">
+    <section className="mt-10" aria-labelledby="related-heading">
       <h2
         id="related-heading"
-        className="font-display text-3xl font-bold text-text"
+        className="font-display text-2xl font-bold text-text sm:text-3xl"
       >
         More from this category
       </h2>
-      <ul className="mt-6 grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+      <ul className="mt-4 grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
         {uniqueItems.map((p, i) => (
           <RelatedCard key={p.$id} product={p} index={i} />
         ))}
@@ -1250,7 +1948,7 @@ function PageSkeleton() {
       aria-label="Loading product"
     >
       <div className={`h-4 w-64 ${block}`} />
-      <div className="mt-6 grid gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-14">
+      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-14">
         <div className={`aspect-[4/5] w-full ${block}`} />
         <div className="space-y-4">
           <div className={`h-12 w-3/4 ${block}`} />

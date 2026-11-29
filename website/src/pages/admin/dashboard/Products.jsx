@@ -1,10 +1,11 @@
 import PageHeader from '../../../ui/custom/PageHeader';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { Boxes, LayoutList, Plus, RefreshCw, Shapes, Tag } from 'lucide-react';
+import { Boxes, LayoutList, Plus, RefreshCw, Shapes, Shuffle, Tag, Trash2 } from 'lucide-react';
 
 import {
   deleteProduct,
+  deleteProducts,
   fetchCategories,
   fetchGroups,
   fetchProducts,
@@ -37,6 +38,7 @@ import SearchInput from '../../../ui/custom/input/SearchInput';
 import AdminSearchSelect from '../../../components/admin/AdminSearchSelect';
 import SelectionGrid from '../../../ui/custom/input/SelectionGrid';
 import ConfirmDialog from '../../../ui/custom/modal/ConfirmDialog';
+import SelectBox from '../../../components/admin/reviews/SelectBox';
 import Modal from '../../../ui/custom/modal/Modal';
 import Tabs, { TabPanel } from '../../../ui/custom/tabs/Tabs';
 import CountUp from '../../../ui/custom/motion/CountUp';
@@ -85,6 +87,10 @@ export default function Products() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
@@ -92,6 +98,11 @@ export default function Products() {
 
   const categories = useMemo(() => Object.keys(categoryCounts || {}).sort(), [categoryCounts]);
   const groups = useMemo(() => Object.keys(groupCounts || {}).sort(), [groupCounts]);
+  const selectedProducts = useMemo(
+    () => products.filter((product) => selectedIds.has(product.$id)),
+    [products, selectedIds]
+  );
+  const allSelected = products.length > 0 && selectedProducts.length === products.length;
 
   const loadOptions = useCallback(() => {
     dispatch(fetchCategories());
@@ -107,6 +118,8 @@ export default function Products() {
 
   const applyFilters = useCallback(
     (patch) => {
+      setSelectedIds(new Set());
+      setBulkDeleteError('');
       dispatch(setProductFilters(patch));
       dispatch(fetchProducts());
     },
@@ -117,6 +130,8 @@ export default function Products() {
   // Refresh button: pull the latest rows from Appwrite (list, filter options, charts).
   const refresh = async () => {
     setRefreshing(true);
+    setSelectedIds(new Set());
+    setBulkDeleteError('');
     try {
       loadOptions();
       await Promise.all([dispatch(fetchProducts()), analytics.reload()]);
@@ -164,6 +179,11 @@ export default function Products() {
     setDeleteError('');
     try {
       await dispatch(deleteProduct([toDelete.$id])).unwrap(); // also deletes its images
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(toDelete.$id);
+        return next;
+      });
       setDeleteOpen(false);
       loadOptions();
       analytics.reload();
@@ -171,6 +191,66 @@ export default function Products() {
       setDeleteError(typeof err === 'string' ? err : err?.message || 'Could not delete the product.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const selectProduct = (id, checked) => {
+    setBulkDeleteError('');
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const toggleAllProducts = (checked) => {
+    setBulkDeleteError('');
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      products.forEach((product) => {
+        if (checked) next.add(product.$id);
+        else next.delete(product.$id);
+      });
+      return next;
+    });
+  };
+
+  const invertProductSelection = () => {
+    setBulkDeleteError('');
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      products.forEach((product) => {
+        if (next.has(product.$id)) next.delete(product.$id);
+        else next.add(product.$id);
+      });
+      return next;
+    });
+  };
+
+  const confirmBulkDelete = async () => {
+    const ids = selectedProducts.map((product) => product.$id);
+    if (!ids.length) return;
+    setBulkDeleting(true);
+    setBulkDeleteError('');
+    try {
+      await dispatch(deleteProducts(ids)).unwrap();
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+      loadOptions();
+      analytics.reload();
+    } catch (error) {
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+      const refreshed = await dispatch(fetchProducts());
+      const refreshMessage = refreshed.meta.requestStatus === 'fulfilled'
+        ? 'The list was refreshed; select any remaining products and try again.'
+        : 'The product list could not be refreshed. Use Refresh and review the list before trying again.';
+      setBulkDeleteError(`${typeof error === 'string' ? error : 'Could not delete the selected products.'} ${refreshMessage}`);
+      loadOptions();
+      analytics.reload();
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -277,6 +357,61 @@ export default function Products() {
             </SelectionGrid>
           </div>
 
+          {products.length > 0 && (
+            <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/95 px-3.5 py-2.5 shadow-soft backdrop-blur">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-text">
+                <SelectBox
+                  checked={allSelected}
+                  indeterminate={selectedProducts.length > 0 && !allSelected}
+                  onChange={toggleAllProducts}
+                  label={allSelected ? 'Clear product selection' : `Select all ${products.length} loaded products`}
+                  disabled={busy || deleting || bulkDeleting}
+                />
+                <span>{selectedProducts.length ? `${selectedProducts.length} selected` : `Select all ${products.length} loaded products`}</span>
+              </label>
+
+              <div className="flex flex-wrap gap-2">
+                <ActionButton
+                  variant="secondary"
+                  size="sm"
+                  icon={Shuffle}
+                  disabled={busy || deleting || bulkDeleting}
+                  onClick={invertProductSelection}
+                >
+                  Invert selection
+                </ActionButton>
+
+                {selectedProducts.length > 0 && (
+                  <>
+                    <ActionButton
+                      variant="danger"
+                      size="sm"
+                      icon={Trash2}
+                      disabled={busy || deleting || bulkDeleting}
+                      onClick={() => { setBulkDeleteError(''); setBulkDeleteOpen(true); }}
+                    >
+                      Delete selected ({selectedProducts.length})
+                    </ActionButton>
+                    <ActionButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={bulkDeleting}
+                      onClick={() => setSelectedIds(new Set())}
+                    >
+                      Clear
+                    </ActionButton>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {bulkDeleteError && (
+            <p role="alert" className="rounded-lg border border-error/40 bg-error/10 p-3 text-sm text-error">
+              {bulkDeleteError}
+            </p>
+          )}
+
           {status === 'failed' && !products.length ? (
             <div role="alert" className="rounded-lg border border-error/40 bg-error/10 p-6 text-center text-sm text-error">
               Could not load products.{' '}
@@ -297,6 +432,9 @@ export default function Products() {
               <ProductTable
                 products={products}
                 busyId={busyId}
+                selectedIds={selectedIds}
+                onSelect={selectProduct}
+                selectionDisabled={busy || deleting || bulkDeleting}
                 onEdit={openEdit}
                 onDelete={(p) => { setToDelete(p); setDeleteError(''); setDeleteOpen(true); }}
                 onToggleFeatured={toggleFeatured}
@@ -383,6 +521,17 @@ export default function Products() {
       )}
 
       <SalesDrawer open={salesOpen} onClose={() => setSalesOpen(false)} />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        danger
+        busy={bulkDeleting}
+        title="Delete selected products?"
+        message={`${selectedProducts.length} ${selectedProducts.length === 1 ? 'product' : 'products'} and their unused images will be removed permanently. Images still shared by other products will be kept.`}
+        confirmLabel={`Delete ${selectedProducts.length} ${selectedProducts.length === 1 ? 'product' : 'products'}`}
+        onConfirm={confirmBulkDelete}
+        onCancel={() => setBulkDeleteOpen(false)}
+      />
 
       <ConfirmDialog
         open={deleteOpen}

@@ -144,6 +144,12 @@ export const fetchPriceRange = createAsyncThunk('products/fetchPriceRange', asyn
 export const addProduct = adminThunk('products/addProduct', 'addProduct', 'Could not add the product.');
 export const updateProduct = adminThunk('products/updateProduct', 'updateProduct', 'Could not update the product.');
 export const deleteProduct = adminThunk('products/deleteProduct', 'deleteProduct', 'Could not delete the product.');
+export const deleteProducts = createAsyncThunk('products/deleteProducts', async (rowIds, { rejectWithValue }) => {
+  const ids = [...new Set((Array.isArray(rowIds) ? rowIds : []).filter((id) => typeof id === 'string' && id))];
+  if (!ids.length) return rejectWithValue('Select at least one product to delete.');
+  const result = await productService.deleteProducts(ids);
+  return result ? ids : rejectWithValue('Could not delete all selected products.');
+});
 export const updateStock = adminThunk('products/updateStock', 'updateStock', 'Could not update the stock.');
 export const updateProductOrder = adminThunk('products/updateProductOrder', 'updateProductOrder', 'Could not update the product order.');
 export const addImages = adminThunk('products/addImages', 'addImages', 'Could not upload the images.');
@@ -151,12 +157,23 @@ export const removeImage = adminThunk('products/removeImage', 'removeImage', 'Co
 export const setMainImage = adminThunk('products/setMainImage', 'setMainImage', 'Could not set the main image.');
 export const generateUniqueSlug = adminThunk('products/generateUniqueSlug', 'generateUniqueSlug', 'Could not generate a slug.');
 
-const adminThunks = [addProduct, updateProduct, deleteProduct, updateStock, updateProductOrder, addImages, removeImage, setMainImage, generateUniqueSlug];
+const adminThunks = [addProduct, updateProduct, deleteProduct, deleteProducts, updateStock, updateProductOrder, addImages, removeImage, setMainImage, generateUniqueSlug];
 const rowReturning = [addProduct, updateProduct, updateStock, addImages, removeImage, setMainImage];
 
 /* ---------- slice ---------- */
 
 const idsOf = (rows) => rows.map((r) => r.$id);
+const removeProductsFromState = (state, ids) => {
+  const removedFromList = ids.filter((id) => state.list.ids.includes(id)).length;
+  adapter.removeMany(state, ids);
+  const removed = new Set(ids);
+  state.list.ids = state.list.ids.filter((id) => !removed.has(id));
+  state.list.total = Math.max(0, state.list.total - removedFromList);
+  state.list.hasMore = state.list.ids.length < state.list.total;
+  state.list.page = Math.max(1, Math.ceil(state.list.ids.length / state.list.limit));
+  state.featured.ids = state.featured.ids.filter((id) => !removed.has(id));
+  state.related.ids = state.related.ids.filter((id) => !removed.has(id));
+};
 
 const productsSlice = createSlice({
   name: 'products',
@@ -258,10 +275,10 @@ const productsSlice = createSlice({
       .addCase(deleteProduct.fulfilled, (state, action) => {
         const arg = action.meta.arg;
         const id = Array.isArray(arg) ? arg[0] : arg;
-        adapter.removeOne(state, id);
-        state.list.ids = state.list.ids.filter((x) => x !== id);
-        state.featured.ids = state.featured.ids.filter((x) => x !== id);
-        state.related.ids = state.related.ids.filter((x) => x !== id);
+        removeProductsFromState(state, [id]);
+      })
+      .addCase(deleteProducts.fulfilled, (state, action) => {
+        removeProductsFromState(state, action.payload);
       })
       .addMatcher(isAnyOf(...rowReturning.map((t) => t.fulfilled)), (state, action) => {
         if (isRow(action.payload)) adapter.upsertOne(state, action.payload);

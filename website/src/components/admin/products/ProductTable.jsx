@@ -6,6 +6,7 @@ import Tooltip from '../../../ui/custom/tooltip/Tooltip';
 import { colorFor, tint } from '../../../ui/graphs/utils';
 import { entityColorStep, toneColor } from '../../../lib/entityColors';
 import { useSelector } from 'react-redux';
+import SelectBox from '../reviews/SelectBox';
 
 // props: products[], busyId, onEdit(product), onDelete(product), onToggleFeatured(product)
 const rs = (n) => productService.formatPrice(n);
@@ -92,6 +93,17 @@ function CustomBadge({ product }) {
     : <span className="text-sm text-info">Generic</span>;
 }
 
+function openProductFromRow(event, product, onEdit) {
+  if (event.target.closest('button, input, a, label')) return;
+  onEdit?.(product);
+}
+
+function openProductFromKeyboard(event, product, onEdit) {
+  if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  onEdit?.(product);
+}
+
 function Actions({ product, busy, onEdit, onDelete, onToggleFeatured }) {
   const btn = 'grid h-9 w-9 place-items-center rounded-md transition-colors disabled:opacity-50';
   const featured = Boolean(product.featured);
@@ -123,7 +135,16 @@ function Actions({ product, busy, onEdit, onDelete, onToggleFeatured }) {
   );
 }
 
-export default function ProductTable({ products = [], busyId, onEdit, onDelete, onToggleFeatured }) {
+export default function ProductTable({
+  products = [],
+  busyId,
+  onEdit,
+  onDelete,
+  onToggleFeatured,
+  selectedIds = new Set(),
+  onSelect,
+  selectionDisabled = false,
+}) {
   const sales = useSelector(selectSalesList);
   const actions = { onEdit, onDelete, onToggleFeatured };
   const rise = (i) => ({ animationDelay: `${Math.min(i, 12) * 35}ms` });
@@ -133,8 +154,23 @@ export default function ProductTable({ products = [], busyId, onEdit, onDelete, 
       {/* phones: cards */}
       <ul className="space-y-3 md:hidden">
         {products.map((p, i) => (
-          <li key={p.$id} style={rise(i)} className="animate-rise rounded-lg border border-border bg-surface p-3 transition-colors hover:border-accent/40">
+          <li
+            key={p.$id}
+            style={rise(i)}
+            tabIndex={0}
+            onClick={(event) => openProductFromRow(event, p, onEdit)}
+            onKeyDown={(event) => openProductFromKeyboard(event, p, onEdit)}
+            className="animate-rise cursor-pointer rounded-lg border border-border bg-surface p-3 transition-colors hover:border-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
             <div className="flex gap-3">
+              <label className="mt-1 cursor-pointer">
+                <SelectBox
+                  checked={selectedIds.has(p.$id)}
+                  disabled={selectionDisabled}
+                  onChange={(checked) => onSelect?.(p.$id, checked)}
+                  label={`Select ${p.name}`}
+                />
+              </label>
               <Thumb product={p} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium text-text">{p.name}</p>
@@ -158,6 +194,7 @@ export default function ProductTable({ products = [], busyId, onEdit, onDelete, 
         <table className="w-full min-w-[56rem] text-left">
           <thead className="bg-surface-alt/60 text-xs text-muted">
             <tr>
+              <th className="w-12 px-4 py-3 font-medium"><span className="sr-only">Select</span></th>
               <th className="px-4 py-3 font-medium">Product</th>
               <th className="px-4 py-3 font-medium">Category</th>
               <th className="px-4 py-3 font-medium">Price</th>
@@ -169,7 +206,22 @@ export default function ProductTable({ products = [], busyId, onEdit, onDelete, 
           </thead>
           <tbody className="divide-y divide-border">
             {products.map((p, i) => (
-              <tr key={p.$id} style={rise(i)} className="group/row animate-rise transition-colors hover:bg-surface-alt/50">
+              <tr
+                key={p.$id}
+                style={rise(i)}
+                tabIndex={0}
+                onClick={(event) => openProductFromRow(event, p, onEdit)}
+                onKeyDown={(event) => openProductFromKeyboard(event, p, onEdit)}
+                className="group/row animate-rise cursor-pointer transition-colors hover:bg-surface-alt/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              >
+                <td className="px-4 py-3">
+                  <SelectBox
+                    checked={selectedIds.has(p.$id)}
+                    disabled={selectionDisabled}
+                    onChange={(checked) => onSelect?.(p.$id, checked)}
+                    label={`Select ${p.name}`}
+                  />
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-3">
                     <Thumb product={p} />

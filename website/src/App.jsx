@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { Navigate, Routes, Route, useLocation, useParams } from "react-router";
 import { useDispatch, useSelector } from "react-redux";
 
@@ -126,6 +126,13 @@ function PageChunkFallback() {
   );
 }
 
+function NavigationReady({ onReady }) {
+  useEffect(() => {
+    onReady();
+  }, [onReady]);
+  return null;
+}
+
 function LongProductRoute() {
   const { category = "" } = useParams();
   if (category.toLowerCase() === "p") return <NotFound />;
@@ -145,9 +152,29 @@ export default function App() {
   const dispatch = useDispatch();
   const profileId = useSelector((s) => s.auth.profile?.$id);
   const salesStatus = useSelector(selectSalesStatus);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const [isNavigating, setIsNavigating] = useState(false);
   useScrollLock(isNavigating);
+  const finishNavigation = useCallback(() => setIsNavigating(false), []);
+
+  useEffect(() => {
+    const onClick = (event) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!(event.target instanceof Element)) return;
+
+      const link = event.target.closest("a[href]");
+      if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
+
+      const destination = new URL(link.href, window.location.href);
+      if (destination.origin !== window.location.origin) return;
+      if (destination.pathname === window.location.pathname && destination.search === window.location.search) return;
+
+      setIsNavigating(true);
+    };
+
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
 
   useEffect(() => {
     const route = pathname.replace(/\/+$/, "") || "/";
@@ -199,18 +226,6 @@ export default function App() {
     window.scrollTo(0, 0);
   }, [pathname]);
 
-  useEffect(() => {
-    const route = pathname.replace(/\/+$/, "") || "/";
-    if (["/", "/welcome-back", "/create-account", "/auth/callback"].includes(route)) {
-      setIsNavigating(false);
-      return undefined;
-    }
-
-    setIsNavigating(true);
-    const id = window.setTimeout(() => setIsNavigating(false), 220);
-    return () => window.clearTimeout(id);
-  }, [pathname]);
-
   // Restore the profile before route guards decide where to send the visitor.
   // (BlockedGate then loads the same account into the users slice, see useProfileSync.)
   useEffect(() => {
@@ -236,10 +251,10 @@ export default function App() {
   return (
     <>
     {isNavigating && (
-      <div role="status" aria-busy="true" className="fixed inset-0 z-[90] flex items-center justify-center bg-bg/65 backdrop-blur-sm">
-        <div className="flex items-center gap-3 rounded-full border border-border bg-surface/95 px-4 py-2.5 shadow-soft">
+      <div role="status" aria-live="polite" aria-busy="true" className="pointer-events-none fixed left-1/2 top-4 z-[90] -translate-x-1/2">
+        <div className="flex items-center gap-3 rounded-full border border-border bg-surface/95 px-4 py-2.5 text-text shadow-soft backdrop-blur-sm">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true" />
-          <span className="text-sm font-medium text-text">Loading page…</span>
+          <span className="text-sm font-medium">Opening page…</span>
         </div>
       </div>
     )}
@@ -353,6 +368,7 @@ export default function App() {
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
+    <NavigationReady key={`${pathname}${search}`} onReady={finishNavigation} />
     </Suspense>
     </RouteErrorBoundary>
     </>

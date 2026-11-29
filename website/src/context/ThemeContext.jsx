@@ -10,9 +10,6 @@ import {
 const STORAGE_KEY = "ronak-theme";
 const ThemeContext = createContext(null);
 
-const systemTheme = () =>
-  window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-
 const storedTheme = () => {
   try {
     const t = localStorage.getItem(STORAGE_KEY);
@@ -23,8 +20,8 @@ const storedTheme = () => {
 };
 
 export function ThemeProvider({ children }) {
-  // Saved choice wins; otherwise follow the device setting
-  const [theme, setThemeState] = useState(() => storedTheme() ?? systemTheme());
+  // Saved choice wins; otherwise start in the light theme.
+  const [theme, setThemeState] = useState(() => storedTheme() ?? "light");
 
   // Reflect the theme on <html> so Tailwind's `dark` variant and tokens apply
   useEffect(() => {
@@ -32,16 +29,6 @@ export function ThemeProvider({ children }) {
     root.classList.toggle("dark", theme === "dark");
     root.style.colorScheme = theme;
   }, [theme]);
-
-  // While the visitor hasn't chosen manually, follow live system changes
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = (e) => {
-      if (!storedTheme()) setThemeState(e.matches ? "dark" : "light");
-    };
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
 
   const setTheme = useCallback((next) => {
     setThemeState(next);

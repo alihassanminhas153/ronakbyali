@@ -19,6 +19,9 @@ export class ProductService {
     bucketId = envVars.ronakByAliBucketId;
     lastAccessDenied = false;
     lastError = null;
+    lastFailedFile = null;
+    lastFailureStage = null;
+    lastFailureCode = null;
 
     constructor() {
         this.client
@@ -621,37 +624,89 @@ export class ProductService {
     // Every image is compressed and converted to .webp first (lib/imageOptimizer.js).
     async uploadImage(file, optimizeOptions) {
         this.lastError = null;
+        this.lastFailedFile = null;
+        this.lastFailureStage = null;
+        this.lastFailureCode = null;
+        let optimized;
         try {
-            const optimized = await optimizeImage(file, optimizeOptions);
-            const uploaded = await this.bucket.createFile({
-                bucketId: this.bucketId,
-                fileId: ID.unique(),
-                file: optimized,
-            });
-            return uploaded ? uploaded : false;
+            optimized = await optimizeImage(file, optimizeOptions);
         } catch (error) {
+            this.lastFailedFile = file;
+            this.lastFailureStage = 'processing';
+            this.lastFailureCode = error?.code || null;
             this.lastError = this.formatError(error);
             console.error(error);
+            return false;
+        }
+        try {
+            return await this._uploadImageFile(optimized, file);
+        } catch (error) {
+            this.lastFailedFile = file;
+            this.lastFailureStage = 'upload';
+            this.lastFailureCode = error?.code || null;
+            this.lastError = this.formatError(error);
+            console.error(error.cause || error);
             return false;
         }
     }
 
     // files: array of File objects -> uploaded files in order, or false.
     async uploadImages(files, optimizeOptions = PRODUCT_IMAGE_OPTIONS) {
+        const sourceFiles = Array.from(files || []);
         this.lastError = null;
+        this.lastFailedFile = null;
+        this.lastFailureStage = null;
+        this.lastFailureCode = null;
+        let optimized;
         try {
-            const optimized = await optimizeImages(files, optimizeOptions); // compress + .webp, one by one
-            return await this._inChunks(optimized, 5, (file) =>
-                this.bucket.createFile({
-                    bucketId: this.bucketId,
-                    fileId: ID.unique(),
-                    file,
-                })
-            );
+            optimized = await optimizeImages(sourceFiles, optimizeOptions); // compress one at a time to limit mobile memory use
         } catch (error) {
+            this.lastFailedFile = error?.file || null;
+            this.lastFailureStage = 'processing';
+            this.lastFailureCode = error?.code || null;
             this.lastError = this.formatError(error);
-            console.error(error);
+            console.error(error.cause || error);
             return false;
+        }
+
+        const uploaded = [];
+        for (let i = 0; i < optimized.length; i += 3) {
+            const chunk = optimized.slice(i, i + 3);
+            const results = await Promise.allSettled(chunk.map((file, index) => this._uploadImageFile(file, sourceFiles[i + index])));
+            let failed;
+            results.forEach((result, index) => {
+                if (result.status === 'fulfilled') uploaded.push(result.value);
+                else {
+                    failed = failed || result.reason;
+                    failed.file = failed.file || chunk[index];
+                }
+            });
+            if (failed) {
+                this.lastFailedFile = failed.file;
+                this.lastFailureStage = 'upload';
+                this.lastFailureCode = failed.code || null;
+                this.lastError = this.formatError(failed);
+                if (uploaded.length) await this.deleteImages(uploaded.map((image) => image.$id));
+                console.error(failed.cause || failed);
+                return false;
+            }
+        }
+        return uploaded;
+    }
+
+    async _uploadImageFile(file, sourceFile = file) {
+        try {
+            return await this.bucket.createFile({
+                bucketId: this.bucketId,
+                fileId: ID.unique(),
+                file,
+            });
+        } catch (error) {
+            const failure = new Error(error?.message || 'Image upload failed.');
+            failure.code = error?.code;
+            failure.file = sourceFile;
+            failure.cause = error;
+            throw failure;
         }
     }
 

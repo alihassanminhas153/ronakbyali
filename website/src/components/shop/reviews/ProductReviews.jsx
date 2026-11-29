@@ -6,6 +6,7 @@ import userService from '../../../lib/appwrite/user';
 import useScrollLock from '../../../ui/custom/motion/useScrollLock';
 import { Stars } from './ReviewStars';
 import ReviewFormModal from './ReviewFormModal';
+import ReviewsArt from '../../../ui/art/ReviewsArt';
 
 // Reviews section of the product page.
 //
@@ -343,6 +344,7 @@ export default function ProductReviews({ product, profile, onRequireLogin, onSum
 
       {noReviewsAtAll && !list.error ? (
         <div className="mt-6 rounded-2xl border border-dashed border-thread bg-surface p-8 text-center">
+          <ReviewsArt decorative className="mx-auto mb-4 w-full max-w-[16rem]" />
           <p className="font-heading text-lg font-semibold text-text">Be the first to review this</p>
           <p className="mx-auto mt-1 max-w-sm text-sm text-muted">Tell others how the fabric, stitching and fit turned out.</p>
         </div>

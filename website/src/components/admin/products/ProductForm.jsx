@@ -15,6 +15,7 @@ import { normalizeNumberInput } from '../../../lib/numberInput';
 import { toTitleCase } from '../../../lib/textCase';
 import { autoPrice, slugify, toForm, toPayload, validate } from './productSchema';
 import { resolveImageIds } from '../../../lib/productImages';
+import { isImageFile } from '../../../lib/imageOptimizer';
 
 /* ---------- small helpers (theme tokens only) ---------- */
 
@@ -29,20 +30,6 @@ const optionDraft = () => ({
 });
 const optionId = () => globalThis.crypto?.randomUUID?.() || `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const rs = (n) => `Rs ${(Number(n) || 0).toLocaleString('en-PK')}`;
-const formatCaughtError = (error, fallback = 'Could not save the product.') => {
-  if (typeof error === 'string' && error.trim()) return error;
-  if (!error) return fallback;
-  const keys = ['name', 'message', 'code', 'type', 'status', 'statusCode', 'response', 'responseCode', 'responseMessage', 'request', 'stack'];
-  const details = keys
-    .filter((key) => error[key] !== undefined && error[key] !== null && error[key] !== '')
-    .map((key) => {
-      const value = error[key];
-      if (typeof value === 'string') return `${key}: ${value}`;
-      try { return `${key}: ${JSON.stringify(value, null, 2)}`; }
-      catch { return `${key}: ${String(value)}`; }
-    });
-  return details.length ? `${fallback}\n${details.join('\n')}` : fallback;
-};
 
 // Number fields that start at 0 are left EMPTY so "0" shows as a placeholder
 // (an empty box is saved as 0 by toPayload / validate).
@@ -162,16 +149,204 @@ function TagsField({ value, onChange }) {
   );
 }
 
+/* ---------- save progress (segmented bar, only the stages this save really runs) ---------- */
+
+// Every save has a plan: images are uploaded only when new files were added, and old files are
+// cleaned up only when some were removed. Each planned stage owns a slice of the 0-99 bar. While a
+// stage runs the bar creeps toward the end of its slice and jumps forward when real progress arrives.
+const STAGE_LABELS = {
+  checking: 'Checking details',
+  uploading: 'Uploading images',
+  saving: 'Saving product',
+  finishing: 'Finishing up',
+  done: 'Done',
+};
+const STAGE_WEIGHTS_UPLOAD = { checking: 10, uploading: 70, saving: 15, finishing: 5 };
+const STAGE_WEIGHTS_LIGHT = { checking: 25, saving: 60, finishing: 15 };
+
+function planStages(hasUpload, hasCleanup) {
+  const weights = hasUpload ? STAGE_WEIGHTS_UPLOAD : STAGE_WEIGHTS_LIGHT;
+  const names = Object.keys(weights).filter((n) => n !== 'finishing' || hasCleanup);
+  const total = names.reduce((sum, n) => sum + weights[n], 0);
+  let at = 0;
+  return names.map((name) => {
+    const from = at;
+    at += (weights[name] / total) * 99;
+    return { name, label: STAGE_LABELS[name], from, to: at };
+  });
+}
+const DEFAULT_PLAN = planStages(true, true);
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function useSaveProgress(active) {
+  const [stage, setStage] = useState('idle');
+  const [detail, setDetail] = useState('');
+  const [value, setValue] = useState(0);
+  const [stages, setStages] = useState(DEFAULT_PLAN);
+  const planRef = useRef(DEFAULT_PLAN);
+  const target = useRef(0);
+  const cap = useRef(0);
+
+  // one animation loop: ease toward `target`, and trickle toward the stage cap
+  useEffect(() => {
+    if (!active) return undefined;
+    let raf;
+    let last = performance.now();
+    const tick = (now) => {
+      const dt = Math.min(now - last, 64);
+      last = now;
+      if (target.current < cap.current - 0.5) {
+        target.current += (cap.current - target.current) * 0.0009 * dt; // slow creep
+      }
+      setValue((v) => {
+        const diff = target.current - v;
+        if (Math.abs(diff) < 0.05) return target.current;
+        return v + diff * Math.min(1, 0.012 * dt + 0.04);
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+
+  const plan = useCallback((hasUpload, hasCleanup) => {
+    const next = planStages(hasUpload, hasCleanup);
+    planRef.current = next;
+    setStages(next);
+  }, []);
+
+  const begin = useCallback((name, text = '') => {
+    const st = planRef.current.find((x) => x.name === name);
+    if (!st) return; // this stage is not part of the plan
+    setStage(name);
+    setDetail(text);
+    target.current = Math.max(target.current, st.from);
+    cap.current = st.to - 1;
+  }, []);
+
+  // real progress inside a stage: fraction 0..1
+  const report = useCallback((name, fraction, text = '', capFraction) => {
+    const st = planRef.current.find((x) => x.name === name);
+    if (!st) return;
+    const f = Math.min(1, Math.max(0, fraction || 0));
+    target.current = Math.max(target.current, st.from + (st.to - st.from) * f);
+    // while waiting for the current file, only creep to the end of ITS slice of the bar
+    if (capFraction != null) cap.current = Math.max(target.current, st.from + (st.to - st.from) * capFraction - 1);
+    setDetail(text);
+  }, []);
+
+  const complete = useCallback(() => {
+    setStage('done');
+    setDetail('');
+    target.current = 100;
+    cap.current = 100;
+  }, []);
+
+  const reset = useCallback(() => {
+    setStage('idle');
+    setDetail('');
+    setValue(0);
+    target.current = 0;
+    cap.current = 0;
+  }, []);
+
+  return { stage, stages, detail, percent: Math.min(100, Math.round(value)), value, plan, begin, report, complete, reset };
+}
+
+// how full one stage's segment is, 0..1
+const stageFill = (progress, st) => {
+  if (progress.stage === 'done') return 1;
+  return Math.min(1, Math.max(0, (progress.value - st.from) / Math.max(0.001, st.to - st.from)));
+};
+
+const PROGRESS_CSS = `
+@keyframes pf-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes pf-pop { 0% { transform: scale(.4); opacity: 0; } 60% { transform: scale(1.2); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes pf-stripes { from { background-position: 0 0; } to { background-position: 22.63px 0; } }
+.pf-bar-fill { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.32) 0 8px, transparent 8px 16px); background-size: 22.63px 22.63px; animation: pf-stripes .7s linear infinite; }
+.pf-bar-fill.pf-bar-done { animation: none; background-image: none; }
+@media (prefers-reduced-motion: reduce) { .pf-anim, .pf-bar-fill { animation: none !important; } }
+`;
+
+function SaveButton({ progress, saving, copying, disabled, idleLabel }) {
+  const done = progress.stage === 'done';
+  const busy = saving && !done;
+  const stageName = STAGE_LABELS[progress.stage];
+  const label = done
+    ? 'Saved'
+    : busy
+      ? `${progress.detail || stageName}`
+      : copying
+        ? 'Copying…'
+        : idleLabel;
+  return (
+    <button
+      type="submit"
+      disabled={disabled}
+      aria-busy={busy}
+      style={{ background: 'linear-gradient(120deg, var(--brown), var(--accent))', color: 'var(--on-brown)' }}
+      className="btn relative min-w-44 overflow-hidden transition-[filter,transform,min-width] hover:brightness-110 active:scale-95 disabled:opacity-60"
+    >
+      {/* bar that fills with the real percentage */}
+      {saving && (
+        <span
+          aria-hidden="true"
+          className={`pf-bar-fill ${done ? 'pf-bar-done' : ''} absolute inset-y-0 left-0 bg-white/25`}
+          style={{ width: `${progress.value}%`, transition: 'width 120ms linear' }}
+        />
+      )}
+      <span className="relative z-10 flex items-center justify-center gap-2">
+        {done && <Check size={16} aria-hidden="true" className="pf-anim" style={{ animation: 'pf-pop .35s ease-out' }} />}
+        <span className="truncate">{label}</span>
+        {busy && <span className="tabular-nums font-semibold">{progress.percent}%</span>}
+      </span>
+    </button>
+  );
+}
+
+// One bar split into a segment per planned stage. Finished segments are solid, the running one is striped.
+function SaveStatus({ progress, saving }) {
+  if (!saving) return null;
+  const done = progress.stage === 'done';
+  const text = done ? 'Done' : progress.detail || STAGE_LABELS[progress.stage] || 'Working';
+  return (
+    <div className="w-full max-w-sm" aria-live="polite">
+      <div className="mb-1.5 flex items-center justify-between gap-3 text-xs">
+        <span className="truncate font-medium text-text">{text}</span>
+        <span className="shrink-0 tabular-nums text-muted">{progress.percent}%</span>
+      </div>
+      <div className="flex h-2 gap-1" aria-hidden="true">
+        {progress.stages.map((st) => {
+          const fill = stageFill(progress, st);
+          const running = !done && progress.stage === st.name;
+          return (
+            <div key={st.name} title={st.label} className="relative h-full overflow-hidden rounded-full bg-surface-alt" style={{ flexGrow: st.to - st.from, flexBasis: 0 }}>
+              <div
+                className={`h-full rounded-full bg-accent ${running ? 'pf-bar-fill' : ''}`}
+                style={{ width: `${fill * 100}%`, transition: 'width 120ms linear' }}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /* ---------- floating notice (slides in from the right edge) ---------- */
 
 function Notice({ notice, onClose }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const raf = requestAnimationFrame(() => setShown(true));
-    const delay = notice.tone === 'success' ? 6500 : 15000;
+    const delay = notice.tone === 'success' ? 5000 : 8000;
     const hide = setTimeout(() => setShown(false), delay);
     const gone = setTimeout(() => onClose(notice.id), delay + 350);
-    return () => { cancelAnimationFrame(raf); clearTimeout(hide); clearTimeout(gone); };
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(hide);
+      clearTimeout(gone);
+    };
   }, [notice.id, notice.tone, onClose]);
 
   const warn = notice.tone !== 'success';
@@ -184,6 +359,9 @@ function Notice({ notice, onClose }) {
       } ${shown ? 'translate-x-0 opacity-100' : 'translate-x-[110%] opacity-0'}`}
     >
       <Icon size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
+      {notice.imageUrl && (
+        <img src={notice.imageUrl} alt="" className="size-12 shrink-0 rounded-md border border-current/20 object-cover" />
+      )}
       <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">{notice.text}</p>
       <button type="button" aria-label="Dismiss" onClick={() => { setShown(false); setTimeout(() => onClose(notice.id), 300); }} className="shrink-0 opacity-70 hover:opacity-100">
         <X size={15} />
@@ -453,7 +631,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const [optionEdit, setOptionEdit] = useState({ label: '', price: '' });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
-  const [submitError, setSubmitError] = useState('');
+  const progress = useSaveProgress(saving);
   const [dragOver, setDragOver] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -474,8 +652,13 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const imagesRef = useRef(images);
   imagesRef.current = images;
 
-  const pushNotice = useCallback((message, tone = 'warning') => {
-    setNotices((cur) => [...cur, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: message, tone }]);
+  const pushNotice = useCallback((message, tone = 'warning', preview = null) => {
+    setNotices((cur) => [...cur, {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text: message,
+      tone,
+      imageUrl: preview,
+    }]);
   }, []);
   const closeNotice = useCallback((id) => setNotices((cur) => cur.filter((n) => n.id !== id)), []);
 
@@ -681,7 +864,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
         setEditingOptionId(null);
       }
       setErrors({});
-      setSubmitError('');
       setMoreOpen(Boolean(p.discountName || p.costPrice || p.priceAdvance || p.priceCOD));
 
       pushNotice(`Details copied from “${p.name}”. Check the slug and price, then save.`, 'success');
@@ -772,8 +954,17 @@ export default function ProductForm({ open, product, categories = [], groups = [
     return `Design ${k}`;
   };
   const nameOf = (img, i) => (img.name || '').trim() || `Design ${i + 1}`;
+  const hasProductImage = customMode ? sampleImages.length > 0 : images.length > 0;
+  const imagePreview = (items, failedFile = null) => {
+    const item = items.find((image) => failedFile && image.file === failedFile)
+      || items.find((image) => image.file)
+      || items.find((image) => image.url);
+    return item?.url || null;
+  };
   const addFiles = (list) => {
-    const picked = Array.from(list || []).filter((f) => f.type.startsWith('image/'));
+    const incoming = Array.from(list || []);
+    const picked = incoming.filter(isImageFile);
+    if (picked.length < incoming.length) pushNotice('Please choose image files only.');
     setImages((cur) => {
       const all = [...cur];
       picked.forEach((file) => {
@@ -825,24 +1016,58 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }
     setErrors(found);
     if (Object.keys(found).length) {
-      setSubmitError('Please fix the highlighted fields.');
+      pushNotice('Please review the highlighted fields before saving.', 'warning', imagePreview(customMode ? sampleImages : images));
       if (found.customOptions) optionRowRef.current?.focus();
       return;
     }
+    // What does this save really have to do? Images in the bucket are touched only when images changed:
+    //  - new files picked       -> compress + upload them
+    //  - images removed         -> delete them from the bucket after the row is saved
+    //  - only the order/names   -> just the row is saved (the first id is the card's main image)
+    const activeItems = customMode ? sampleImages : images;
+    const needsUpload = activeItems.some((img) => img.file || !img.id);
+    const keptIds = activeItems.filter((img) => !img.file && img.id).map((img) => img.id);
+    const hasCleanup = Boolean(product) && (
+      (product.imageIds || []).some((id) => !keptIds.includes(id))
+      || Boolean(product.customFileId && !keptIds.includes(product.customFileId))
+    );
+    progress.plan(needsUpload, hasCleanup);
     setSaving(true);
-    setSubmitError('');
+    progress.reset();
+    progress.begin('checking');
+    productService.lastError = null;
+    productService.lastFailedFile = null;
+    productService.lastFailureStage = null;
+    productService.lastFailureCode = null;
     let uploadedIds = [];
     try {
       // 1. unique slug
       const slug = await productService.generateUniqueSlug(slugify(form.slug || form.name), product?.$id);
       if (!slug) throw new Error('Could not create a unique slug. Try another name.');
+      progress.report('checking', 1);
 
-      // 2. take the ids of images already in the bucket (also the ones copied from another
-      //    product) and upload ONLY the new files. In the custom form the sample image is the
-      //    product image. Every product must end up with at least one image id.
-      const resolved = await resolveImageIds(customMode ? sampleImages : images, productService);
-      uploadedIds = resolved.uploadedIds;
-      const imageIds = resolved.ids;
+      // 2. images: nothing to upload or compress unless new files were added. Existing ids are reused
+      //    as they are (also the ones copied from another product), in the order shown on screen.
+      let imageIds;
+      if (needsUpload) {
+        const toUpload = activeItems.filter((img) => img.file).length;
+        progress.begin('uploading', toUpload ? `Optimizing & uploading image 1 of ${toUpload}` : 'Preparing images');
+        // 3rd argument is optional: if resolveImageIds reports progress the bar follows it,
+        // otherwise the bar just creeps smoothly through this stage.
+        const resolved = await resolveImageIds(activeItems, productService, (p = {}) => {
+          const total = p.total || toUpload || 1;
+          const done = Math.min(p.done ?? 0, total);
+          const part = Math.min(1, Math.max(0, p.fraction ?? 0)); // progress of the current file
+          const text = done >= total
+            ? 'Images uploaded'
+            : `Optimizing & uploading image ${done + 1} of ${total}`;
+          progress.report('uploading', (done + part) / total, text, Math.min(1, (done + 1) / total));
+        });
+        uploadedIds = resolved.uploadedIds;
+        imageIds = resolved.ids;
+      } else {
+        imageIds = activeItems.map((img) => img.id);
+      }
       if (!imageIds.length) throw new Error(customMode ? 'Add the sample image.' : 'Add at least one image.');
       const customFileId = customMode ? imageIds[0] : null;
       const designNames = !customMode && form.hasDesigns ? images.map((img, i) => nameOf(img, i)) : [];
@@ -861,24 +1086,42 @@ export default function ProductForm({ open, product, categories = [], groups = [
         delete payload.remaining;
         payload.status = 'inStock';
       }
+      if (needsUpload) progress.report('uploading', 1);
+      progress.begin('saving', editing ? 'Saving changes' : 'Creating product');
       const data = productService.prepareProductData(payload);
       if (editing) await dispatch(updateProduct([product.$id, data])).unwrap();
       else await dispatch(addProduct([data])).unwrap();
 
-      // 4. remove images the admin deleted from the bucket
-      const removed = (product?.imageIds || []).filter((id) => !imageIds.includes(id));
-      // images may be shared with products that were copied from this one
-      if (removed.length) await productService.deleteImagesIfUnused(removed);
-      if (product?.customFileId && product.customFileId !== customFileId) {
-        await productService.deleteImagesIfUnused([product.customFileId]);
+      // 4. remove images the admin deleted from the bucket (skipped when none were removed)
+      if (hasCleanup) {
+        progress.begin('finishing', 'Cleaning up');
+        const removed = (product?.imageIds || []).filter((id) => !imageIds.includes(id));
+        // images may be shared with products that were copied from this one
+        if (removed.length) await productService.deleteImagesIfUnused(removed);
+        if (product?.customFileId && product.customFileId !== customFileId) {
+          await productService.deleteImagesIfUnused([product.customFileId]);
+        }
       }
 
+      progress.complete();
+      await wait(650); // let the user see the finished state before the panel closes
       onSaved?.();
     } catch (err) {
+      progress.reset();
+      console.error('Product form save failed:', err);
       if (uploadedIds.length) await productService.deleteImages(uploadedIds); // roll back
-      const detail = formatCaughtError(err);
-      setSubmitError(detail);
-      pushNotice(detail);
+      let message = 'We could not save the product. Please check your connection and try again.';
+      if (productService.lastFailureStage === 'upload') {
+        message = 'We could not upload this image. Check your connection and try again.';
+      } else if (productService.lastFailureStage === 'processing' && productService.lastFailureCode === 'IMAGE_UNSUPPORTED') {
+        message = 'This image format is not supported on this device. Please choose a JPG, PNG, or WebP image.';
+      } else if (productService.lastFailureStage === 'processing' && productService.lastFailureCode === 'IMAGE_TOO_LARGE') {
+        message = 'This image is too large to prepare. Try a smaller image or crop it before uploading.';
+      } else if (productService.lastFailureStage === 'processing') {
+        message = 'We could not prepare this image. Try choosing it again or use a JPG, PNG, or WebP file.';
+      }
+      const currentImages = customMode ? sampleImages : images;
+      pushNotice(message, 'warning', imagePreview(currentImages, productService.lastFailedFile));
     } finally {
       setSaving(false);
     }
@@ -920,6 +1163,19 @@ export default function ProductForm({ open, product, categories = [], groups = [
           shown ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
+        <style>{PROGRESS_CSS}</style>
+        <div
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={saving ? progress.percent : 0}
+          aria-hidden={!saving}
+          className={`absolute inset-x-0 top-0 z-10 h-1 overflow-hidden transition-opacity duration-300 ${saving ? 'opacity-100' : 'opacity-0'}`}
+        >
+          <div className="relative h-full bg-accent" style={{ width: `${progress.value}%`, transition: 'width 120ms linear' }}>
+            <span aria-hidden="true" className="pf-anim absolute inset-0 bg-gradient-to-r from-transparent via-white/60 to-transparent" style={{ animation: 'pf-shimmer 1.2s linear infinite' }} />
+          </div>
+        </div>
         <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
           <div className="min-w-0">
             <h2 className="heading truncate text-text">{editing ? `Edit ${noun}` : `Add ${noun}`}</h2>
@@ -1267,6 +1523,23 @@ export default function ProductForm({ open, product, categories = [], groups = [
                     <div className="group relative aspect-square overflow-hidden rounded-md border border-border bg-bg">
                       <Thumb id={img.id} url={img.url} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
                       {i === 0 && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-white">Main</span>}
+                      {saving && img.file && (() => {
+                        const up = progress.stages.find((st) => st.name === 'uploading');
+                        const uploading = progress.stage === 'checking' || progress.stage === 'uploading';
+                        const fill = up ? stageFill(progress, up) : 1;
+                        return (
+                          <div className="absolute inset-0 flex flex-col items-center justify-end gap-1.5 bg-black/45 p-2 backdrop-blur-[1px]">
+                            {uploading ? (
+                              <span className="text-xs font-semibold tabular-nums text-white">{Math.round(fill * 100)}%</span>
+                            ) : (
+                              <Check size={20} className="pf-anim text-white" style={{ animation: 'pf-pop .35s ease-out' }} aria-hidden="true" />
+                            )}
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/30" aria-hidden="true">
+                              <div className={`h-full rounded-full bg-white ${uploading ? 'pf-bar-fill' : ''}`} style={{ width: `${(uploading ? fill : 1) * 100}%`, transition: 'width 120ms linear' }} />
+                            </div>
+                          </div>
+                        );
+                      })()}
                       <div className="absolute inset-x-0 bottom-0 flex justify-end gap-1 bg-gradient-to-t from-black/50 to-transparent p-1.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                         {i !== 0 && (
                           <button type="button" aria-label="Make main" onClick={() => makeMain(img)} className="grid h-7 w-7 place-items-center rounded bg-white/90 text-black"><Star size={14} /></button>
@@ -1291,17 +1564,18 @@ export default function ProductForm({ open, product, categories = [], groups = [
         </div>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg px-4 py-3 sm:px-6">
-          <p role="alert" className={`min-w-0 flex-1 text-sm text-error transition-opacity ${submitError ? 'opacity-100' : 'opacity-0'}`}>{submitError}</p>
+          <div className="min-w-0 flex-1 text-sm text-muted">
+            {saving ? <SaveStatus progress={progress} saving={saving} /> : !hasProductImage ? 'Add at least one image to enable saving.' : ''}
+          </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} disabled={saving} className="btn btn-ghost">Cancel</button>
-            <button
-              type="submit"
-              disabled={saving || copying}
-              style={{ background: 'linear-gradient(120deg, var(--brown), var(--accent))', color: 'var(--on-brown)' }}
-              className="btn min-w-32 transition-[filter,transform] hover:brightness-110 active:scale-95 disabled:opacity-60"
-            >
-              {saving ? 'Saving…' : copying ? 'Copying…' : editing ? 'Save changes' : 'Create product'}
-            </button>
+            <SaveButton
+              progress={progress}
+              saving={saving}
+              copying={copying}
+              disabled={saving || copying || !hasProductImage}
+              idleLabel={editing ? 'Save changes' : 'Create product'}
+            />
           </div>
         </footer>
 

@@ -2,6 +2,9 @@
 const e = encodeURIComponent;
 const P = "/p";
 
+export const pathSegment = (value = "") =>
+  String(value ?? "").trim().replace(/\s+/g, "-");
+
 // Customer dashboards live at /p/@username. Staff use /p/team/username (no @).
 // The router sees the whole first segment ("@ali") as the :username param, because
 // React Router cannot match a partial segment such as "@:username".
@@ -37,7 +40,7 @@ export const PATHS = {
   customize: (slug) => `/customize/${e(slug)}`,
   productShort: (productId) => `/${e(productId)}`,
   product: (category, group, productId) =>
-    `/${e(category)}/${e(group)}/${e(productId)}`,
+    `/${e(pathSegment(category))}/${e(pathSegment(group))}/${e(productId)}`,
 
   // user dashboard  ->  /p/@username/...
   user: {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Star, Trash2 } from 'lucide-react';
+import { isImageFile } from '../../../lib/imageOptimizer';
 
 // Multi-image picker with drag and drop, previews and a "main image" (always the first one).
 //
@@ -42,7 +43,7 @@ export default function ImageUploader({
     let message = '';
 
     for (const file of incoming) {
-      if (!file.type.startsWith('image/')) {
+      if (!isImageFile(file)) {
         message = 'Only image files can be added.';
         continue;
       }
