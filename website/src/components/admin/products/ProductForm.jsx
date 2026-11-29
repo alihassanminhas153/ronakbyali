@@ -29,6 +29,20 @@ const optionDraft = () => ({
 });
 const optionId = () => globalThis.crypto?.randomUUID?.() || `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const rs = (n) => `Rs ${(Number(n) || 0).toLocaleString('en-PK')}`;
+const formatCaughtError = (error, fallback = 'Could not save the product.') => {
+  if (typeof error === 'string' && error.trim()) return error;
+  if (!error) return fallback;
+  const keys = ['name', 'message', 'code', 'type', 'status', 'statusCode', 'response', 'responseCode', 'responseMessage', 'request', 'stack'];
+  const details = keys
+    .filter((key) => error[key] !== undefined && error[key] !== null && error[key] !== '')
+    .map((key) => {
+      const value = error[key];
+      if (typeof value === 'string') return `${key}: ${value}`;
+      try { return `${key}: ${JSON.stringify(value, null, 2)}`; }
+      catch { return `${key}: ${String(value)}`; }
+    });
+  return details.length ? `${fallback}\n${details.join('\n')}` : fallback;
+};
 
 // Number fields that start at 0 are left EMPTY so "0" shows as a placeholder
 // (an empty box is saved as 0 by toPayload / validate).
@@ -154,10 +168,11 @@ function Notice({ notice, onClose }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const raf = requestAnimationFrame(() => setShown(true));
-    const hide = setTimeout(() => setShown(false), 6500);
-    const gone = setTimeout(() => onClose(notice.id), 6850);
+    const delay = notice.tone === 'success' ? 6500 : 15000;
+    const hide = setTimeout(() => setShown(false), delay);
+    const gone = setTimeout(() => onClose(notice.id), delay + 350);
     return () => { cancelAnimationFrame(raf); clearTimeout(hide); clearTimeout(gone); };
-  }, [notice.id, onClose]);
+  }, [notice.id, notice.tone, onClose]);
 
   const warn = notice.tone !== 'success';
   const Icon = warn ? AlertTriangle : CheckCircle2;
@@ -169,7 +184,7 @@ function Notice({ notice, onClose }) {
       } ${shown ? 'translate-x-0 opacity-100' : 'translate-x-[110%] opacity-0'}`}
     >
       <Icon size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
-      <p className="min-w-0 flex-1">{notice.text}</p>
+      <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">{notice.text}</p>
       <button type="button" aria-label="Dismiss" onClick={() => { setShown(false); setTimeout(() => onClose(notice.id), 300); }} className="shrink-0 opacity-70 hover:opacity-100">
         <X size={15} />
       </button>
@@ -861,7 +876,9 @@ export default function ProductForm({ open, product, categories = [], groups = [
       onSaved?.();
     } catch (err) {
       if (uploadedIds.length) await productService.deleteImages(uploadedIds); // roll back
-      setSubmitError(typeof err === 'string' ? err : err?.message || 'Could not save the product.');
+      const detail = formatCaughtError(err);
+      setSubmitError(detail);
+      pushNotice(detail);
     } finally {
       setSaving(false);
     }

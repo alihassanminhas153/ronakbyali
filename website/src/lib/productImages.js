@@ -21,7 +21,7 @@ export async function resolveImageIds(items, productService) {
     const uploaded = await productService.uploadImages(fresh.map((i) => i.file));
     if (!uploaded || uploaded.length !== fresh.length) {
       if (uploaded?.length) await productService.deleteImages(uploaded.map((f) => f.$id));
-      throw new Error('Image upload failed.');
+      throw new Error(productService.lastError || 'Image upload failed.');
     }
     uploadedIds = uploaded.map((f) => f.$id);
   }

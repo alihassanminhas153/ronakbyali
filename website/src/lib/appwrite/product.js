@@ -28,6 +28,32 @@ export class ProductService {
         this.bucket = new Storage(this.client);
     }
 
+    formatError(error, fallback = 'The image upload failed.') {
+        if (typeof error === 'string' && error.trim()) return error;
+        if (!error) return fallback;
+
+        const details = {};
+        ['name', 'message', 'code', 'type', 'status', 'statusCode', 'response', 'responseCode', 'responseMessage', 'request', 'stack'].forEach((key) => {
+            if (error[key] !== undefined && error[key] !== null && error[key] !== '') details[key] = error[key];
+        });
+        if (!Object.keys(details).length) return fallback;
+
+        const lines = [`${fallback}\n`];
+        Object.entries(details).forEach(([key, value]) => {
+            if (value === undefined || value === null || value === '') return;
+            if (typeof value === 'string') {
+                lines.push(`${key}: ${value}`);
+                return;
+            }
+            try {
+                lines.push(`${key}: ${JSON.stringify(value, null, 2)}`);
+            } catch {
+                lines.push(`${key}: ${String(value)}`);
+            }
+        });
+        return lines.join('\n');
+    }
+
     // ---------- Data helpers ----------
 
     // "Rs 2,500"
@@ -594,6 +620,7 @@ export class ProductService {
 
     // Every image is compressed and converted to .webp first (lib/imageOptimizer.js).
     async uploadImage(file, optimizeOptions) {
+        this.lastError = null;
         try {
             const optimized = await optimizeImage(file, optimizeOptions);
             const uploaded = await this.bucket.createFile({
@@ -603,13 +630,15 @@ export class ProductService {
             });
             return uploaded ? uploaded : false;
         } catch (error) {
-            console.error(error.message);
+            this.lastError = this.formatError(error);
+            console.error(error);
             return false;
         }
     }
 
     // files: array of File objects -> uploaded files in order, or false.
     async uploadImages(files, optimizeOptions = PRODUCT_IMAGE_OPTIONS) {
+        this.lastError = null;
         try {
             const optimized = await optimizeImages(files, optimizeOptions); // compress + .webp, one by one
             return await this._inChunks(optimized, 5, (file) =>
@@ -620,7 +649,8 @@ export class ProductService {
                 })
             );
         } catch (error) {
-            console.error(error.message);
+            this.lastError = this.formatError(error);
+            console.error(error);
             return false;
         }
     }
@@ -672,7 +702,7 @@ export class ProductService {
                 quality: 70,
                 output: 'webp',
             });
-        } catch (error) {
+        } catch {
             return this.getImageUrl(fileId);
         }
     }
