@@ -8,6 +8,7 @@ import productService from '../../../lib/appwrite/product';
 import ActionButton from '../../../ui/custom/button/ActionButton';
 import AdminSearchSelect from '../AdminSearchSelect';
 import SearchSelect from '../../../ui/custom/input/SearchSelect';
+import SelectInput from '../../../ui/custom/input/SelectInput';
 import SelectionGrid from '../../../ui/custom/input/SelectionGrid';
 import { getSaleStatus } from '../../../lib/saleMath';
 import { normalizeNumberInput } from '../../../lib/numberInput';
@@ -61,9 +62,10 @@ const parseAttributes = (raw) => {
     });
 };
 // Saved as JSON text in the optional `extraAttributes` column: [{ "name": "Size", "value": "S, M, L" }]
+const normalizeAttributeValue = (value) => String(value || '').trim().replace(/\s*,\s*/g, ', ').replace(/,\s*$/, '');
 const serializeAttributes = (rows) => JSON.stringify(
   rows
-    .map((row) => ({ name: attrName(row), value: row.value.trim().replace(/\s*,\s*/g, ', ').replace(/,\s*$/, '') }))
+    .map((row) => ({ name: attrName(row), value: normalizeAttributeValue(row.value) }))
     .filter((row) => row.name && row.value)
 );
 // Rows with nothing chosen and nothing typed are ignored; half-filled rows are errors.
@@ -535,7 +537,7 @@ function Thumb({ id, url, className }) {
 
 /* ---------- extra details: name picked from a list, value typed ---------- */
 
-function AttributesField({ rows, onChange, errors, onClearError, listError }) {
+function AttributesField({ rows, onChange, errors, onClearError, onEnter, listError }) {
   const usedNames = rows.map((row) => attrName(row).toLowerCase()).filter(Boolean);
   const update = (id, patch) => {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -551,50 +553,70 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
       {rows.map((row) => {
         const err = errors[row.id] || {};
         const hasError = Boolean(err.name || err.value);
+        const options = [
+          ...ATTRIBUTE_PRESETS
+            .filter((name) => !usedNames.includes(name.toLowerCase()) || attrName(row).toLowerCase() === name.toLowerCase())
+            .map((name) => ({ value: name, label: name })),
+          { value: ATTR_CUSTOM, label: 'Other (type my own)…' },
+        ];
         return (
           <div
             key={row.id}
-            data-field-error={hasError ? '' : undefined}
-            tabIndex={hasError ? -1 : undefined}
             className={`animate-rise grid min-w-0 grid-cols-1 items-start gap-2 rounded-md p-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] ${
               hasError ? 'border border-error/60 bg-error/5' : 'border border-border bg-bg'
             }`}
           >
-            <div className="min-w-0 space-y-2">
-              <select
+            <div
+              data-field-error={err.name ? '' : undefined}
+              tabIndex={err.name ? -1 : undefined}
+              className="min-w-0 space-y-2"
+            >
+              <SelectInput
                 aria-label="Detail name"
-                aria-invalid={Boolean(err.name) || undefined}
                 value={row.preset}
-                onChange={(e) => update(row.id, { preset: e.target.value })}
-                className={`${inputCls(err.name)} h-10`}
-              >
-                <option value="">Choose a name…</option>
-                {ATTRIBUTE_PRESETS.map((name) => (
-                  <option key={name} value={name} disabled={usedNames.includes(name.toLowerCase()) && attrName(row).toLowerCase() !== name.toLowerCase()}>
-                    {name}
-                  </option>
-                ))}
-                <option value={ATTR_CUSTOM}>Other (type my own)…</option>
-              </select>
+                options={options}
+                onChange={(preset) => update(row.id, { preset })}
+                placeholder="Choose a name…"
+                searchable
+                size="sm"
+                error={err.name}
+                className="min-w-0"
+              />
               {row.preset === ATTR_CUSTOM && (
                 <input
                   aria-label="Custom detail name"
                   value={row.customName}
                   maxLength={40}
                   onChange={(e) => update(row.id, { customName: toTitleCase(e.target.value) })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onEnter(row.id);
+                    }
+                  }}
                   placeholder="e.g. Neckline"
                   className={`${inputCls(err.name)} h-10`}
                 />
               )}
               {err.name && <p className="text-xs font-medium text-error">{err.name}</p>}
             </div>
-            <div className="min-w-0">
+            <div
+              data-field-error={err.value ? '' : undefined}
+              tabIndex={err.value ? -1 : undefined}
+              className="min-w-0"
+            >
               <input
                 aria-label="Detail value"
                 aria-invalid={Boolean(err.value) || undefined}
                 value={row.value}
                 maxLength={200}
                 onChange={(e) => update(row.id, { value: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onEnter(row.id);
+                  }
+                }}
                 placeholder="e.g. S, M, L, XL"
                 className={`${inputCls(err.value)} h-10`}
               />
@@ -604,20 +626,31 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
                 <p className="mt-1 text-xs text-muted">Separate several values with commas.</p>
               )}
             </div>
-            <button
-              type="button"
-              aria-label="Remove this detail"
-              onClick={() => { onChange(rows.filter((r) => r.id !== row.id)); onClearError(row.id); }}
-              className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2 sm:flex-col sm:items-stretch">
+              <button
+                type="button"
+                onClick={() => onEnter(row.id)}
+                aria-label={`Enter ${attrName(row) || 'detail'}`}
+                className="flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-accent/40 px-3 text-sm font-medium text-accent transition-colors hover:bg-accent-soft"
+              >
+                <Check size={15} aria-hidden="true" />
+                <span>Enter it</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Remove this detail"
+                onClick={() => { onChange(rows.filter((r) => r.id !== row.id)); onClearError(row.id); }}
+                className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         );
       })}
       <button
         type="button"
-        onClick={() => onChange([...rows, attrRow()])}
+        onClick={() => { onChange([...rows, attrRow()]); onClearError(null); }}
         disabled={rows.length >= ATTR_MAX}
         className="w-full rounded-md border border-dashed border-border px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -1234,6 +1267,27 @@ export default function ProductForm({ open, product, categories = [], groups = [
   };
   const on = (key) => (e) => set(key)(e.target.value);
   const blockWheel = (e) => e.currentTarget.blur(); // scrolling over a number box must not change it
+
+  const enterAttribute = (id) => {
+    const row = extraAttributes.find((item) => item.id === id);
+    if (!row) return;
+    const checked = validateAttributes(extraAttributes);
+    const rowErrors = checked.errors[id] || (
+      !attrName(row) && !row.value.trim()
+        ? { name: 'Choose a name.', value: 'Enter the value, e.g. S, M, L.' }
+        : null
+    );
+    setAttrErrors(rowErrors ? { ...checked.errors, [id]: rowErrors } : checked.errors);
+    if (rowErrors) return;
+
+    const value = normalizeAttributeValue(row.value);
+    setExtraAttributes((current) => {
+      const next = current.map((item) => (item.id === id ? { ...item, value } : item));
+      const hasEmptyRow = next.some((item) => item.id !== id && !attrName(item) && !item.value.trim());
+      return next.length < ATTR_MAX && !hasEmptyRow ? [...next, attrRow()] : next;
+    });
+    setErrors((current) => ({ ...current, extraAttributes: undefined }));
+  };
 
   const computedPrice = useMemo(() => autoPrice(form), [form]);
   const saleOptions = allSaleOptions.filter((option) => {
@@ -1922,6 +1976,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
                 onChange={setExtraAttributes}
                 errors={attrErrors}
                 listError={errors.extraAttributes}
+                onEnter={enterAttribute}
                 onClearError={(id) => {
                   setAttrErrors((current) => (current[id] ? { ...current, [id]: undefined } : current));
                   setErrors((current) => (current.extraAttributes ? { ...current, extraAttributes: undefined } : current));
