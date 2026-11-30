@@ -522,6 +522,7 @@ export default function Inventory() {
             categories={categories}
             groups={groups}
             onClose={() => setFormOpen(false)}
+            onResume={() => setFormOpen(true)}
             onSaved={onSaved}
           />
         ) : (
@@ -533,6 +534,7 @@ export default function Inventory() {
             categories={categories}
             groups={groups}
             onClose={() => setFormOpen(false)}
+            onResume={() => setFormOpen(true)}
             onSaved={onSaved}
           />
         )

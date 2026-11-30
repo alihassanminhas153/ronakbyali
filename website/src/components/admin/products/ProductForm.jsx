@@ -16,6 +16,14 @@ import { toTitleCase } from '../../../lib/textCase';
 import { autoPrice, slugify, toForm, toPayload, validate } from './productSchema';
 import { resolveImageIds } from '../../../lib/productImages';
 import { isImageFile } from '../../../lib/imageOptimizer';
+import {
+  clearProductFormDraft,
+  clearProductFormDraftFiles,
+  readProductFormDraft,
+  readProductFormDraftFiles,
+  saveProductFormDraft,
+  saveProductFormDraftFiles,
+} from '../../../lib/productFormDraft';
 
 /* ---------- small helpers (theme tokens only) ---------- */
 
@@ -48,6 +56,76 @@ const initialForm = (product) => {
   form.customOptions = form.customOptions.map((option) => ({ ...option, label: toTitleCase(option.label) }));
   return { ...form, slug: slugify(form.slug || form.name) };
 };
+const formFromDraft = (product, draft) => {
+  const form = { ...initialForm(product), ...(draft?.form || {}) };
+  form.tags = Array.isArray(form.tags) ? form.tags : [];
+  form.customOptions = Array.isArray(form.customOptions) ? form.customOptions : [];
+  return form;
+};
+const imageDescriptors = (items) => items.map((item) => ({
+  ...(item.id ? { kind: 'existing', id: item.id } : { kind: 'new' }),
+  name: item.name || '',
+}));
+const initialImageItems = (product, descriptors, sample = false) => {
+  if (Array.isArray(descriptors)) {
+    return descriptors.filter((item) => item?.id).map((item) => ({
+      key: item.id,
+      ...(sample ? { kind: 'existing' } : {}),
+      id: item.id,
+      url: productService.getImageUrl(item.id),
+      name: item.name || '',
+    }));
+  }
+  const ids = sample
+    ? [...new Set([...(product?.imageIds || []), ...(product?.customFileId ? [product.customFileId] : [])])]
+    : (product?.imageIds || []);
+  return ids.map((id, i) => ({
+    key: id,
+    ...(sample ? { kind: 'existing' } : {}),
+    id,
+    url: productService.getImageUrl(id),
+    name: sample ? '' : product?.designNames?.[i] || '',
+  }));
+};
+const restoreImageItems = (descriptors, files, sample = false) => {
+  let missing = false;
+  const items = (Array.isArray(descriptors) ? descriptors : []).map((item, index) => {
+    if (item?.id) {
+      return {
+        key: item.id,
+        ...(sample ? { kind: 'existing' } : {}),
+        id: item.id,
+        url: productService.getImageUrl(item.id),
+        name: item.name || '',
+      };
+    }
+    const file = files?.[index];
+    if (!file) {
+      missing = true;
+      return null;
+    }
+    const url = URL.createObjectURL(file);
+    return {
+      key: url,
+      ...(sample ? { kind: 'new' } : {}),
+      file,
+      url,
+      name: item?.name || '',
+    };
+  }).filter(Boolean);
+  return { items, missing };
+};
+const draftSnapshot = (draft) => ({
+  form: draft.form,
+  customOptions: draft.customOptions,
+  optionDrafts: draft.optionDrafts,
+  editingOptionId: draft.editingOptionId,
+  optionEdit: draft.optionEdit,
+  tagDraft: draft.tagDraft,
+  moreOpen: draft.moreOpen,
+  images: draft.images,
+  sampleImages: draft.sampleImages,
+});
 const zeroBlank = (v) => (v == null || Number(v) === 0 ? '' : String(v));
 const text = (v) => (v == null ? '' : String(v));
 const PRODUCT_TEXT_FIELDS = new Set([
@@ -70,7 +148,11 @@ const nameFromSlug = (value) => toTitleCase(value.split('-').filter(Boolean).joi
 
 function Field({ label, hint, error, optional, children, className = '', as: Tag = 'label' }) {
   return (
-    <Tag className={`block ${className}`}>
+    <Tag
+      className={`block ${className}`}
+      data-field-error={error ? '' : undefined}
+      tabIndex={error ? -1 : undefined}
+    >
       <span className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-medium text-text">
         <span>{label}{optional && <span className="ml-1 font-normal text-muted">(optional)</span>}</span>
         {hint && <span className="font-normal text-muted">{hint}</span>}
@@ -115,12 +197,11 @@ function Switch({ checked, onChange, label, hint }) {
   );
 }
 
-function TagsField({ value, onChange }) {
-  const [draft, setDraft] = useState('');
+function TagsField({ value, onChange, draft, onDraftChange }) {
   const add = () => {
     const t = toTitleCase(draft).trim().replace(/,$/, '');
     if (t && t.length <= 50 && !value.includes(t)) onChange([...value, t]);
-    setDraft('');
+    onDraftChange('');
   };
   return (
     <div className="rounded-md border border-border bg-surface p-2 transition-colors focus-within:border-accent">
@@ -135,7 +216,7 @@ function TagsField({ value, onChange }) {
         ))}
         <input
           value={draft}
-          onChange={(e) => setDraft(toTitleCase(e.target.value))}
+          onChange={(e) => onDraftChange(toTitleCase(e.target.value))}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); }
             if (e.key === 'Backspace' && !draft && value.length) onChange(value.slice(0, -1));
@@ -390,12 +471,12 @@ function Thumb({ id, url, className }) {
 /* ---------- product picker (opens like a file-chooser box) ---------- */
 
 // Design name of one image: plain text with an Edit button. The input only appears after Edit.
-function DesignNameRow({ name, onSave }) {
+function DesignNameRow({ name, onSave, invalid = false }) {
   const [editing, setEditing] = useState(false);
   if (!editing) {
     return (
       <div className="mt-1.5 flex items-center justify-between gap-1">
-        <span className="truncate text-xs font-medium text-text" title={name}>{name}</span>
+        <span className={`truncate text-xs font-medium ${invalid ? 'text-error' : 'text-text'}`} title={name}>{name}</span>
         <button type="button" onClick={() => setEditing(true)} aria-label={`Edit the name of ${name}`} className="grid size-6 shrink-0 place-items-center rounded text-muted transition-colors hover:bg-surface-alt hover:text-text">
           <Pencil size={12} aria-hidden="true" />
         </button>
@@ -413,6 +494,7 @@ function DesignNameRow({ name, onSave }) {
       defaultValue={name}
       maxLength={100}
       aria-label="Design name"
+      aria-invalid={invalid || undefined}
       onBlur={(e) => finish(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') { e.preventDefault(); finish(e.currentTarget.value); }
@@ -612,23 +694,42 @@ function ProductPicker({ open, customMode, onClose, onPick }) {
 /* ---------- the drawer ---------- */
 
 // props: open, product (null = add), categories[], groups[], onClose, onSaved
-export default function ProductForm({ open, product, categories = [], groups = [], onClose, onSaved, mode = 'normal' }) {
+export default function ProductForm({ open, product, categories = [], groups = [], onClose, onSaved, onResume, mode = 'normal' }) {
   const dispatch = useDispatch();
   const sales = useSelector(selectSalesList);
   const allProducts = useSelector(selectAllProducts);
   const allSaleOptions = useSelector(selectSaleOptions);
   const editing = Boolean(product);
   const customMode = mode === 'custom';
+  const draftKey = `ronak:product-form:${mode}:${product?.$id || 'new'}`;
+  const [savedDraft] = useState(() => {
+    try {
+      return readProductFormDraft(draftKey);
+    } catch (error) {
+      console.error('Could not access the saved product draft:', error);
+      return null;
+    }
+  });
+  const [draftRestoreComplete, setDraftRestoreComplete] = useState(!savedDraft);
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(Boolean(savedDraft));
+  const [draftImageWarning, setDraftImageWarning] = useState('');
+  const [draftStorageError, setDraftStorageError] = useState('');
   const fileInput = useRef(null);
-  const optionRowRef = useRef(null);
+  const draftFilesSaveRef = useRef(Promise.resolve());
+  const initialDraftSnapshotRef = useRef(null);
 
-  const [form, setForm] = useState(() => initialForm(product));
-  const [customOptions, setCustomOptions] = useState(() => initialForm(product).customOptions);
-  const [optionDrafts, setOptionDrafts] = useState(() => [optionDraft()]);
+  const [form, setForm] = useState(() => formFromDraft(product, savedDraft));
+  const [customOptions, setCustomOptions] = useState(() =>
+    Array.isArray(savedDraft?.customOptions) ? savedDraft.customOptions : initialForm(product).customOptions
+  );
+  const [optionDrafts, setOptionDrafts] = useState(() =>
+    Array.isArray(savedDraft?.optionDrafts) ? savedDraft.optionDrafts : [optionDraft()]
+  );
   const [optionErrors, setOptionErrors] = useState({});
   const [optionListError, setOptionListError] = useState('');
-  const [editingOptionId, setEditingOptionId] = useState(null);
-  const [optionEdit, setOptionEdit] = useState({ label: '', price: '' });
+  const [editingOptionId, setEditingOptionId] = useState(savedDraft?.editingOptionId || null);
+  const [optionEdit, setOptionEdit] = useState(() => savedDraft?.optionEdit || { label: '', price: '' });
+  const [tagDraft, setTagDraft] = useState(savedDraft?.tagDraft || '');
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const progress = useSaveProgress(saving);
@@ -636,21 +737,33 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const [pickerOpen, setPickerOpen] = useState(false);
   const [copying, setCopying] = useState(false);
   const [notices, setNotices] = useState([]);
-  const [moreOpen, setMoreOpen] = useState(() =>
-    Boolean(product && (product.discountName || product.costPrice || product.priceAdvance || product.priceCOD))
-  );
+  const [moreOpen, setMoreOpen] = useState(() => (
+    savedDraft ? Boolean(savedDraft.moreOpen) : Boolean(product && (product.discountName || product.costPrice || product.priceAdvance || product.priceCOD))
+  ));
 
   // Images in display order. Existing: { key, id, url }  New (uploaded on save): { key, file, url }
-  const [images, setImages] = useState(() =>
-    (product?.imageIds || []).map((id, i) => ({ key: id, id, url: productService.getImageUrl(id), name: product?.designNames?.[i] || '' }))
-  );
-  const [sampleImages, setSampleImages] = useState(() =>
-    product?.customFileId
-      ? [{ key: product.customFileId, kind: 'existing', id: product.customFileId, url: productService.getImageUrl(product.customFileId) }]
-      : []
-  );
+  const [images, setImages] = useState(() => initialImageItems(product, savedDraft?.images));
+  const [sampleImages, setSampleImages] = useState(() => initialImageItems(product, savedDraft?.sampleImages, true));
   const imagesRef = useRef(images);
   imagesRef.current = images;
+  const currentDraft = useMemo(() => draftSnapshot({
+    form,
+    customOptions,
+    optionDrafts,
+    editingOptionId,
+    optionEdit,
+    tagDraft,
+    moreOpen,
+    images: imageDescriptors(images),
+    sampleImages: imageDescriptors(sampleImages),
+  }), [form, customOptions, optionDrafts, editingOptionId, optionEdit, tagDraft, moreOpen, images, sampleImages]);
+  const currentDraftSnapshot = JSON.stringify(currentDraft);
+  if (initialDraftSnapshotRef.current === null) {
+    initialDraftSnapshotRef.current = savedDraft
+      ? JSON.stringify(draftSnapshot(savedDraft))
+      : currentDraftSnapshot;
+  }
+  const isDraftDirty = currentDraftSnapshot !== initialDraftSnapshotRef.current;
 
   const pushNotice = useCallback((message, tone = 'warning', preview = null) => {
     setNotices((cur) => [...cur, {
@@ -661,6 +774,104 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }]);
   }, []);
   const closeNotice = useCallback((id) => setNotices((cur) => cur.filter((n) => n.id !== id)), []);
+
+  useEffect(() => {
+    if (!savedDraft) return undefined;
+    let active = true;
+    readProductFormDraftFiles(draftKey)
+      .then((files) => {
+        if (!active) return;
+        const restoredImages = restoreImageItems(savedDraft.images, files?.images);
+        const restoredSamples = restoreImageItems(savedDraft.sampleImages, files?.sampleImages, true);
+        setImages(restoredImages.items);
+        setSampleImages(restoredSamples.items);
+        setDraftImageWarning(
+          restoredImages.missing || restoredSamples.missing
+            ? 'Some unsaved images could not be restored. Please add them again before saving.'
+            : ''
+        );
+        setDraftRestoreComplete(true);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error('Could not restore product draft images:', error);
+        const restoredImages = restoreImageItems(savedDraft.images, []);
+        const restoredSamples = restoreImageItems(savedDraft.sampleImages, [], true);
+        setImages(restoredImages.items);
+        setSampleImages(restoredSamples.items);
+        setDraftImageWarning(
+          restoredImages.missing || restoredSamples.missing
+            ? 'Some unsaved images could not be restored. Please add them again before saving.'
+            : 'Could not access saved draft images. Please check the images before saving.'
+        );
+        setDraftRestoreComplete(true);
+      });
+    return () => { active = false; };
+  }, [draftKey, savedDraft]);
+
+  useEffect(() => {
+    if (!draftRestoreComplete) return;
+    if (!isDraftDirty) {
+      if (!savedDraft && hasUnsavedDraft) {
+        try {
+          clearProductFormDraft(draftKey);
+          setHasUnsavedDraft(false);
+          setDraftStorageError('');
+        } catch (error) {
+          console.error('Could not clear the reverted product draft:', error);
+          setDraftStorageError('Could not clear the saved draft from this browser.');
+        }
+      }
+      return;
+    }
+    try {
+      saveProductFormDraft(draftKey, { version: 1, ...currentDraft, updatedAt: Date.now() });
+      setHasUnsavedDraft(true);
+      setDraftStorageError('');
+    } catch (error) {
+      console.error('Could not save the product draft:', error);
+      setHasUnsavedDraft(true);
+      setDraftStorageError('Draft changes could not be saved in this browser.');
+    }
+  }, [currentDraft, currentDraftSnapshot, draftKey, draftRestoreComplete, hasUnsavedDraft, isDraftDirty, savedDraft]);
+
+  useEffect(() => {
+    if (!draftRestoreComplete || !isDraftDirty) return undefined;
+    const files = {
+      images: images.map((image) => image.file || null),
+      sampleImages: sampleImages.map((image) => image.file || null),
+    };
+    const saveFiles = () => (
+      files.images.some(Boolean) || files.sampleImages.some(Boolean)
+        ? saveProductFormDraftFiles(draftKey, files)
+        : clearProductFormDraftFiles(draftKey)
+    );
+    let active = true;
+    const operation = draftFilesSaveRef.current.catch(() => {}).then(saveFiles);
+    draftFilesSaveRef.current = operation;
+    operation
+      .then(() => {
+        if (active) setDraftStorageError('');
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error('Could not save product draft images:', error);
+        setDraftStorageError('Draft text is saved, but its images could not be saved in this browser.');
+      });
+    return () => { active = false; };
+  }, [draftKey, draftRestoreComplete, images, isDraftDirty, sampleImages]);
+
+  useEffect(() => {
+    if (draftRestoreComplete && !isDraftDirty && !savedDraft && hasUnsavedDraft) {
+      draftFilesSaveRef.current = draftFilesSaveRef.current
+        .catch(() => {})
+        .then(() => clearProductFormDraftFiles(draftKey))
+        .catch((error) => {
+          console.error('Could not clear reverted product draft images:', error);
+          setDraftStorageError('Could not clear saved draft images from this browser.');
+        });
+    }
+  }, [draftKey, draftRestoreComplete, hasUnsavedDraft, isDraftDirty, savedDraft]);
 
   // Slide-in: mount closed, flip to open on the next frame so the transition runs.
   const [shown, setShown] = useState(false);
@@ -816,8 +1027,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
       const copied = ids.map((id, i) => ({ key: id, id, url: productService.getImageUrl(id), name: p.designNames?.[i] || '' }));
 
       let sample = [];
-      if (customMode && p.customFileId) {
-        sample = [{ key: p.customFileId, kind: 'existing', id: p.customFileId, url: productService.getImageUrl(p.customFileId) }];
+      if (customMode) {
+        const sampleIds = p.isCustom
+          ? [...new Set([...(p.imageIds || []), ...(p.customFileId ? [p.customFileId] : [])])]
+          : [p.customFileId].filter(Boolean);
+        sample = sampleIds.map((id) => ({ key: id, kind: 'existing', id, url: productService.getImageUrl(id) }));
       }
 
       imagesRef.current.forEach((i) => i.file && URL.revokeObjectURL(i.url));
@@ -920,12 +1134,25 @@ export default function ProductForm({ open, product, categories = [], groups = [
     setOptionListError('');
   };
 
+  const hasIncompleteOptionDraft = optionDrafts.some((row) => !row.label.trim() || row.price === '');
+
   const addOptionRow = () => {
     if (customOptions.length + optionDrafts.length >= 20) {
       setOptionListError('You can add up to 20 customizations.');
       return;
     }
+    if (hasIncompleteOptionDraft) return;
     setOptionDrafts((rows) => [...rows, optionDraft()]);
+    setOptionListError('');
+  };
+
+  const removeOptionDraft = (id) => {
+    setOptionDrafts((rows) => rows.filter((row) => row.id !== id));
+    setOptionErrors((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
     setOptionListError('');
   };
 
@@ -965,6 +1192,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
     const incoming = Array.from(list || []);
     const picked = incoming.filter(isImageFile);
     if (picked.length < incoming.length) pushNotice('Please choose image files only.');
+    if (picked.length) setErrors((current) => ({ ...current, images: undefined }));
     setImages((cur) => {
       const all = [...cur];
       picked.forEach((file) => {
@@ -973,6 +1201,10 @@ export default function ProductForm({ open, product, categories = [], groups = [
       });
       return all;
     });
+  };
+  const updateSampleImages = (items) => {
+    setSampleImages(items);
+    if (items.length) setErrors((current) => ({ ...current, sample: undefined }));
   };
   const setDesigns = (on) => {
     setForm((f) => ({ ...f, hasDesigns: on }));
@@ -1004,8 +1236,14 @@ export default function ProductForm({ open, product, categories = [], groups = [
     const partialOptions = optionDrafts.some((row) => row.label.trim() || row.price !== '');
     if (customMode && customOptions.length === 0) found.customOptions = 'Add at least one customization.';
     if (customMode && partialOptions) found.customOptions = 'Add or remove the unfinished customization row.';
+    if (customMode && (customOptions.length === 0 || partialOptions)) {
+      setOptionErrors((current) => ({
+        ...current,
+        ...Object.fromEntries(optionDrafts.map((draft) => [draft.id, validateOption(draft.label, draft.price)])),
+      }));
+    }
     if (customMode) {
-      if (!sampleImages.length) found.sample = 'Add the sample image. It is also the product image.';
+      if (!sampleImages.length) found.sample = 'Add at least one sample image. The first is also the product image.';
     } else {
       if (!images.length) found.images = 'Add at least one image.';
       if (form.hasDesigns) {
@@ -1016,8 +1254,25 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }
     setErrors(found);
     if (Object.keys(found).length) {
-      pushNotice('Please review the highlighted fields before saving.', 'warning', imagePreview(customMode ? sampleImages : images));
-      if (found.customOptions) optionRowRef.current?.focus();
+      const firstError = Object.values(found).find(Boolean);
+      pushNotice(`Please fix: ${firstError || 'review the highlighted fields before saving.'}`, 'warning', imagePreview(customMode ? sampleImages : images));
+      requestAnimationFrame(() => {
+        const target = document.querySelector('[data-field-error]');
+        if (!target) return;
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const control = target.matches('input, textarea, select, button, [tabindex]:not([tabindex="-1"])')
+          ? target
+          : target.querySelector('input, textarea, select, button, [tabindex]:not([tabindex="-1"])');
+        if (control) {
+          try {
+            control.focus({ preventScroll: true });
+          } catch {
+            control.focus();
+          }
+        } else {
+          target.focus();
+        }
+      });
       return;
     }
     // What does this save really have to do? Images in the bucket are touched only when images changed:
@@ -1068,7 +1323,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
       } else {
         imageIds = activeItems.map((img) => img.id);
       }
-      if (!imageIds.length) throw new Error(customMode ? 'Add the sample image.' : 'Add at least one image.');
+      if (!imageIds.length) throw new Error(customMode ? 'Add at least one sample image.' : 'Add at least one image.');
       const customFileId = customMode ? imageIds[0] : null;
       const designNames = !customMode && form.hasDesigns ? images.map((img, i) => nameOf(img, i)) : [];
 
@@ -1095,12 +1350,25 @@ export default function ProductForm({ open, product, categories = [], groups = [
       // 4. remove images the admin deleted from the bucket (skipped when none were removed)
       if (hasCleanup) {
         progress.begin('finishing', 'Cleaning up');
-        const removed = (product?.imageIds || []).filter((id) => !imageIds.includes(id));
+        const removed = [...new Set([
+          ...(product?.imageIds || []).filter((id) => !imageIds.includes(id)),
+          ...(product?.customFileId && !imageIds.includes(product.customFileId) ? [product.customFileId] : []),
+        ])];
         // images may be shared with products that were copied from this one
         if (removed.length) await productService.deleteImagesIfUnused(removed);
-        if (product?.customFileId && product.customFileId !== customFileId) {
-          await productService.deleteImagesIfUnused([product.customFileId]);
-        }
+      }
+
+      try {
+        clearProductFormDraft(draftKey);
+        setHasUnsavedDraft(false);
+        await draftFilesSaveRef.current.catch(() => {});
+        await clearProductFormDraftFiles(draftKey);
+        initialDraftSnapshotRef.current = currentDraftSnapshot;
+        setDraftStorageError('');
+        setDraftImageWarning('');
+      } catch (error) {
+        console.error('Product saved, but its local draft could not be cleared:', error);
+        setDraftStorageError('Product saved, but the local draft could not be cleared.');
       }
 
       progress.complete();
@@ -1144,6 +1412,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const noun = customMode ? 'custom product' : 'product';
 
   return (
+    <>
     <div
       className="fixed inset-0 z-50"
       style={{ visibility: open ? 'visible' : 'hidden', transition: `visibility 0s linear ${open ? 0 : 350}ms` }}
@@ -1187,6 +1456,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+          {(draftImageWarning || draftStorageError) && (
+            <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text">
+              {draftImageWarning || draftStorageError}
+            </p>
+          )}
           {/* hero: start from an existing product (new products only) */}
           {!editing && (
             <button
@@ -1269,7 +1543,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
             </Field>
             <div className="sm:col-span-2">
               <span className="mb-1.5 block text-xs font-medium text-text">Tags <span className="font-normal text-muted">(optional)</span></span>
-              <TagsField value={form.tags} onChange={set('tags')} />
+              <TagsField value={form.tags} onChange={set('tags')} draft={tagDraft} onDraftChange={setTagDraft} />
             </div>
             <Field label="Display order" hint="lower shows first" error={errors.order}>{num('order', { step: 1, placeholder: '0' })}</Field>
             <div className="flex items-end">
@@ -1372,7 +1646,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
                   placeholder="What should customers send, which sizes are needed, and what are the deadlines?"
                 />
               </Field>
-              <div ref={optionRowRef} tabIndex={-1} className="space-y-3 sm:col-span-2">
+              <div
+                tabIndex={-1}
+                data-field-error={errors.customOptions ? '' : undefined}
+                className={`space-y-3 sm:col-span-2 ${errors.customOptions ? 'rounded-md border border-error/60 p-2' : ''}`}
+              >
                 <div>
                   <h4 className="text-sm font-semibold text-text">What can be customized</h4>
                   <p className="text-xs text-muted">Each option price is added to the starting price for every item.</p>
@@ -1455,28 +1733,39 @@ export default function ProductForm({ open, product, categories = [], groups = [
                         />
                         {optionErrors[draft.id]?.price && <span className="mt-1 block text-xs text-error">{optionErrors[draft.id].price}</span>}
                       </label>
-                      <ActionButton type="button" onClick={(event) => addCustomization(event, draft)}>Add</ActionButton>
+                      <div className="flex items-start gap-2">
+                        <ActionButton type="button" onClick={(event) => addCustomization(event, draft)}>Add</ActionButton>
+                        <button
+                          type="button"
+                          onClick={() => removeOptionDraft(draft.id)}
+                          aria-label="Remove customization input"
+                          className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
                 <button
                   type="button"
                   onClick={addOptionRow}
-                  disabled={customOptions.length + optionDrafts.length >= 20}
+                  disabled={customOptions.length + optionDrafts.length >= 20 || hasIncompleteOptionDraft}
                   className="w-full rounded-md border border-dashed border-border px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Add more
                 </button>
                 {(optionListError || errors.customOptions) && <p role="alert" className="text-xs text-error">{optionListError || errors.customOptions}</p>}
               </div>
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-2" data-field-error={errors.sample ? '' : undefined}>
                 <ImageUploader
                   items={sampleImages}
-                  onChange={setSampleImages}
-                  label="Sample image"
-                  hint="Required. Customers see it as the product image."
-                  max={1}
+                  onChange={updateSampleImages}
+                  label="Sample images"
+                  hint="Add up to 15. The first is the product's main image."
+                  max={15}
                   maxSizeMB={5}
+                  error={errors.sample}
                   disabled={saving}
                 />
                 {errors.sample && <p role="alert" className="mt-1 text-xs text-error">{errors.sample}</p>}
@@ -1485,7 +1774,14 @@ export default function ProductForm({ open, product, categories = [], groups = [
           )}
 
           {!customMode && (
-          <section style={{ animationDelay: '180ms' }} className="animate-rise rounded-xl border border-border bg-surface p-4 sm:p-5">
+          <section
+            style={{ animationDelay: '180ms' }}
+            data-field-error={errors.images || errors.designs ? '' : undefined}
+            tabIndex={errors.images || errors.designs ? -1 : undefined}
+            className={`animate-rise rounded-xl border bg-surface p-4 sm:p-5 ${
+              errors.images || errors.designs ? 'border-error/60 ring-1 ring-error/30' : 'border-border'
+            }`}
+          >
             <h3 className="text-sm font-semibold text-text">Images</h3>
             <p className="mt-0.5 text-xs text-muted">The first image is the main one. Tap the star on an image to make it main.</p>
             <div className="mt-3">
@@ -1503,7 +1799,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => { e.preventDefault(); setDragOver(false); addFiles(e.dataTransfer.files); }}
               className={`mt-4 flex w-full items-center justify-center gap-3 rounded-md border border-dashed px-4 py-5 text-sm transition-colors ${
-                dragOver ? 'border-accent bg-accent-soft text-accent' : 'border-border bg-bg text-muted hover:border-accent hover:bg-accent-soft hover:text-accent'
+                dragOver
+                  ? 'border-accent bg-accent-soft text-accent'
+                  : errors.images
+                    ? 'border-error bg-error/5 text-error'
+                    : 'border-border bg-bg text-muted hover:border-accent hover:bg-accent-soft hover:text-accent'
               }`}
             >
               <ImagePlus size={22} className="shrink-0" />
@@ -1547,7 +1847,14 @@ export default function ProductForm({ open, product, categories = [], groups = [
                         <button type="button" aria-label="Remove image" onClick={() => removeImage(img)} className="grid h-7 w-7 place-items-center rounded bg-white/90 text-black"><X size={14} /></button>
                       </div>
                     </div>
-                    {form.hasDesigns && <DesignNameRow key={`${img.key}:${nameOf(img, i)}`} name={nameOf(img, i)} onSave={(name) => renameImage(img, name)} />}
+                    {form.hasDesigns && (
+                      <DesignNameRow
+                        key={`${img.key}:${nameOf(img, i)}`}
+                        name={nameOf(img, i)}
+                        invalid={Boolean(errors.designs)}
+                        onSave={(name) => renameImage(img, name)}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -1584,9 +1891,30 @@ export default function ProductForm({ open, product, categories = [], groups = [
           {notices.map((n) => <Notice key={n.id} notice={n} onClose={closeNotice} />)}
         </div>
       </form>
-
-      <ProductPicker open={pickerOpen} customMode={customMode} onClose={() => setPickerOpen(false)} onPick={applyProduct} />
     </div>
+    <ProductPicker open={pickerOpen} customMode={customMode} onClose={() => setPickerOpen(false)} onPick={applyProduct} />
+    {!open && hasUnsavedDraft && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[90] flex w-[calc(100%-2rem)] max-w-sm items-center gap-3 rounded-xl border border-border bg-surface p-3 shadow-soft"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-text">Unsaved changes</span>
+            {draftStorageError && <span className="block text-xs text-error">{draftStorageError}</span>}
+            {!draftStorageError && draftImageWarning && <span className="block text-xs text-muted">{draftImageWarning}</span>}
+          </span>
+          <button
+            type="button"
+            onClick={onResume}
+            disabled={!onResume}
+            className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            See
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

@@ -243,7 +243,8 @@ export default function CustomizeCheckout() {
   if (!product || product.slug !== slug) return <p className="py-12 text-center text-sm text-muted" role="status">Loading product…</p>;
 
   const productImage = product.imageIds?.[0] ? productService.getImageUrl(product.imageIds[0]) : '';
-  const sampleImage = product.customFileId ? productService.getImageUrl(product.customFileId) : '';
+  const sampleImages = [...new Set([...(product.imageIds || []), ...(product.customFileId ? [product.customFileId] : [])])]
+    .map((id) => productService.getImageUrl(id));
   const busy = placeStatus === 'loading';
 
   return (
@@ -271,7 +272,15 @@ export default function CustomizeCheckout() {
               <h3 className="font-semibold text-text">{product.name}</h3>
               <p className="mt-1 text-sm text-muted">Starting price: {money(basePrice)} each</p>
               {product.customDetails && <p className="mt-3 whitespace-pre-line text-sm text-muted">{product.customDetails}</p>}
-              {sampleImage && <a className="mt-3 inline-block" href={sampleImage} target="_blank" rel="noreferrer"><img src={sampleImage} alt={`${product.name} sample`} className="size-20 rounded-md border border-border object-cover" /></a>}
+              {sampleImages.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2" aria-label="Product sample images">
+                  {sampleImages.map((url, index) => (
+                    <a key={`${product.imageIds?.[index] || product.customFileId}-${index}`} href={url} target="_blank" rel="noreferrer">
+                      <img src={url} alt={`${product.name} sample ${index + 1}`} className="size-20 rounded-md border border-border object-cover" />
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </section>

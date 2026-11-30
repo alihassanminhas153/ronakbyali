@@ -473,6 +473,7 @@ export default function Products() {
             categories={categories}
             groups={groups}
             onClose={() => setFormOpen(false)}
+            onResume={() => setFormOpen(true)}
             onSaved={onSaved}
           />
         ) : (
@@ -484,6 +485,7 @@ export default function Products() {
             categories={categories}
             groups={groups}
             onClose={() => setFormOpen(false)}
+            onResume={() => setFormOpen(true)}
             onSaved={onSaved}
           />
         )

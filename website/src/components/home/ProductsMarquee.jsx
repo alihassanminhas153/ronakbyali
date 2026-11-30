@@ -25,7 +25,7 @@ import {
 } from '../../store/slices/productsSlice';
 
 /* ---- Settings: tweak here ---- */
-const FEATURED_LIMIT = 30; // how many featured products to load
+const FEATURED_LIMIT = 8; // enough items to fill the marquee without an oversized request
 const SPEED = 45; // marquee speed in pixels per second
 const SHOP_PATH = '/products';
 
@@ -160,10 +160,10 @@ export default function ProductsMarquee() {
 
   const [sectionRef, seen] = useInView();
 
-  // Start loading right away, so the data is ready by the time the section is seen
+  // Load near the viewport so the product request does not compete with the hero.
   useEffect(() => {
-    if (status === 'idle') dispatch(fetchFeaturedProducts(FEATURED_LIMIT));
-  }, [dispatch, status]);
+    if (seen && status === 'idle') dispatch(fetchFeaturedProducts(FEATURED_LIMIT));
+  }, [dispatch, seen, status]);
 
   const reveal = (delayMs) => ({
     className: `transition duration-700 ease-out motion-reduce:transition-none ${

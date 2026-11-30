@@ -131,13 +131,13 @@
       }
     </script>
 
-    <!-- Apply saved/system theme before first paint (prevents a light flash in dark mode) -->
+    <!-- Apply the saved theme before first paint; new visitors start in light mode. -->
     <script>
       (function () {
         try {
           var t = localStorage.getItem("ronak-theme");
           if (t !== "light" && t !== "dark") {
-            t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+            t = "light";
           }
           document.documentElement.classList.toggle("dark", t === "dark");
           document.documentElement.style.colorScheme = t;

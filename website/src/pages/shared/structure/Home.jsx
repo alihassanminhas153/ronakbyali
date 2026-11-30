@@ -10,7 +10,7 @@ import CustomStudio from "../../../components/home/CustomStudio";
 import Faqs from "../../../components/home/Faqs";
 import Footer from "../../../components/home/Footer";
 import useSmoothScroll from "../../../components/home/useSmoothScroll";
-import HandwrittenLogo from "../../../components/home/HandwrittenLogo"; // the handwriting loader (new file)
+import HandwrittenLogo from "../../../components/home/HandwrittenLogo";
 import useScrollLock from "../../../ui/custom/motion/useScrollLock";
 
 /* ==========================================================================
@@ -24,9 +24,8 @@ import useScrollLock from "../../../ui/custom/motion/useScrollLock";
      3. dots at the bottom showing which image is on screen (click to jump)
      4. a small label in the bottom-left corner with the product name (read from the file name)
         that links to the products page
-   A loader covers the page first: the logo is written out by hand and the loader ends the moment
-   the writing is finished. Colours come only from index.css variables,
-   so light and dark both work.
+   The handwritten logo plays before the page is revealed. Only the visible hero image
+   gets high network priority. Colours come only from index.css variables, so light and dark both work.
    ========================================================================== */
 
 /* ---- Content: edit freely ---- */
@@ -71,8 +70,6 @@ const PRODUCTS_PATH = PATHS.products; // where the label sends you
 const SLIDE_MS = 5000; // how long each image stays
 const SLIDE_ANIM_MS = 1200; // how long a slide animation takes
 
-// The loader length is set by the logo writing itself (see WRITE_SPEED in HandwrittenLogo.jsx)
-
 /* ---- Sizes: tweak here ---- */
 const HEADING_WIDTH_FILL = 0.96; // 1 = edge to edge; the widest phrase fills this share of the row
 const HEADING_MAX_HEIGHT = 0.6; // heading may never be taller than this share of the hero
@@ -104,27 +101,6 @@ function usePageVisible() {
     return () => document.removeEventListener("visibilitychange", onChange);
   }, []);
   return visible;
-}
-
-/* ---------- Hero images: known at build time, so only the first one is waited for ---------- */
-function useHeroImages() {
-  const [firstDone, setFirstDone] = useState(HERO_IMAGES.length === 0); // first image loaded, or failed: either way stop waiting
-
-  useEffect(() => {
-    if (HERO_IMAGES.length === 0) return;
-
-    const first = new Image();
-    first.onload = () => setFirstDone(true);
-    first.onerror = () => setFirstDone(true);
-    first.src = HERO_IMAGES[0].url;
-
-    // Warm up the rest in the background so every slide appears instantly
-    HERO_IMAGES.slice(1).forEach(({ url }) => {
-      new Image().src = url;
-    });
-  }, []);
-
-  return { images: HERO_IMAGES, firstDone };
 }
 
 /* ---------- Fit text: sizes the heading so its widest phrase fits ONE row ---------- */
@@ -161,13 +137,9 @@ function useFitText(sectionRef, wrapRef, innerRef) {
   }, [sectionRef, wrapRef, innerRef]);
 }
 
-/* ---------- Loader ----------
-   The logo writes itself stroke by stroke. When the last stroke is done, onWritten() fires
-   and the page is allowed to appear (once its first image is also ready). */
-function Loader({ visible, loading, onWritten, onRemoved }) {
+function Loader({ visible, onWritten, onRemoved }) {
   const [mounted, setMounted] = useState(true);
 
-  // Remove from the DOM once the fade-out has finished
   useEffect(() => {
     if (visible) return;
     const id = setTimeout(() => {
@@ -188,14 +160,8 @@ function Loader({ visible, loading, onWritten, onRemoved }) {
         visible ? "opacity-100" : "pointer-events-none opacity-0"
       }`}
     >
-      {loading ? (
-        <span className="flex flex-col items-center gap-3 text-muted">
-          <span className="size-7 animate-spin rounded-full border-2 border-accent border-t-transparent" aria-hidden="true" />
-          <span className="text-sm">{BRAND}</span>
-        </span>
-      ) : (
-        <HandwrittenLogo onDone={onWritten} className="w-[min(78vw,26rem)] max-h-[70vh] h-auto" />
-      )}
+      <HandwrittenLogo onDone={onWritten} className="w-[min(78vw,26rem)] max-h-[70vh] h-auto" />
+      {visible && <span className="sr-only">{BRAND}</span>}
     </div>
   );
 }
@@ -262,7 +228,7 @@ function Heading({ ready, sectionRef, visible }) {
    transform. That is what keeps the slider smooth: nothing is decoded or laid out while
    it animates, and there is no filter or blur on the moving layers.
    A slide is always in one of four states:
-     below   : waiting under the hero (only the very first image, before the loader ends)
+     below   : waiting under the hero (the first image before it rises into view)
      parked  : waiting off to the right
      active  : on screen
      leaving : sliding out to the left (then it is parked again, instantly, off screen) */
@@ -294,6 +260,8 @@ function Slide({ src, alt, status, rising }) {
       <img
         src={src}
         alt={alt}
+        loading={status === "active" || status === "leaving" || rising ? "eager" : "lazy"}
+        fetchPriority={status === "active" || rising ? "high" : "low"}
         decoding="async"
         draggable={false}
         className="h-full w-full object-contain object-center select-none sm:object-bottom"
@@ -306,8 +274,8 @@ function Slide({ src, alt, status, rising }) {
    Each side is its own SVG pinned to the edge of the hero, behind everything (negative z-index
    inside the section's own stacking context). The curves run past the edge, so the screen edge
    cuts them off like in the reference. Colour is the text colour (dark in the light theme, light
-   in the dark theme) at a low opacity. Once the loader is gone each curve is drawn in, one after
-   the other, then keeps floating slowly. Responsive: the SVG is a slice of a fixed drawing, so
+   in the dark theme) at a low opacity. Each curve is drawn in, one after the other, then keeps
+   floating slowly. Responsive: the SVG is a slice of a fixed drawing, so
    narrow screens simply show a smaller part of each curl with the same thickness feel. */
 const CURVE_STROKE = 32; // thickness (drawing units)
 const CURVE_DRAW_MS = 2600; // drawing time of one curve
@@ -400,23 +368,23 @@ function HeroCurves({ ready, visible }) {
 /* ---------- Page ---------- */
 export default function Home() {
   const sectionRef = useRef(null);
-  const { images, firstDone } = useHeroImages();
+  const images = HERO_IMAGES;
   const visible = usePageVisible();
 
-  const [logoWritten, setLogoWritten] = useState(false); // the loader logo has finished writing itself
-  const [loaderRemoved, setLoaderRemoved] = useState(false);
   const [current, setCurrent] = useState(0); // which image is showing
   const [intro, setIntro] = useState(true); // true until the first slide change (the first image rises, later ones slide)
   const [statuses, setStatuses] = useState(() => HERO_IMAGES.map((_, i) => (i === 0 ? "below" : "parked")));
+  const [logoWritten, setLogoWritten] = useState(false);
+  const [loaderRemoved, setLoaderRemoved] = useState(false);
 
   const onLogoWritten = useCallback(() => setLogoWritten(true), []);
   const onLoaderRemoved = useCallback(() => setLoaderRemoved(true), []);
 
-  const ready = logoWritten && firstDone;
+  const ready = logoWritten;
   useScrollLock(!loaderRemoved);
-  useSmoothScroll({ enabled: loaderRemoved }); // start eased scrolling after the writing loader is gone
+  useSmoothScroll({ enabled: loaderRemoved });
 
-  // First image: once the loader is done it rises from the bottom
+  // Start the first slide when the handwritten intro completes; image loading does not delay it.
   useEffect(() => {
     if (!ready) return;
     setStatuses((prev) => prev.map((st, i) => (i === 0 && st === "below" ? "active" : st)));
@@ -454,16 +422,15 @@ export default function Home() {
 
   return (
     <>
-      <Loader visible={!ready} loading={!firstDone} onWritten={onLogoWritten} onRemoved={onLoaderRemoved} />
-
-      {/* overflow-x-clip: nothing on the page can push it sideways (clip, unlike hidden, keeps sticky working) */}
+      <Loader visible={!ready} onWritten={onLogoWritten} onRemoved={onLoaderRemoved} />
       <div className="w-full max-w-full overflow-x-clip">
+      {/* overflow-x-clip: nothing on the page can push it sideways (clip, unlike hidden, keeps sticky working) */}
       <section
         ref={sectionRef}
         aria-labelledby="hero-title"
         className={`relative isolate w-full overflow-hidden bg-[radial-gradient(70rem_36rem_at_50%_90%,var(--accent-soft),transparent_70%)] ${HERO_HEIGHT}`}
       >
-        {/* Big curls at the far left and right edges, drawn after the loader. Behind everything in the hero. */}
+        {/* Big curls at the far left and right edges, behind everything in the hero. */}
         <HeroCurves ready={ready} visible={visible} />
 
         {/* Heading, pinned to the top. z-0 puts it BEHIND the images (z-10). */}

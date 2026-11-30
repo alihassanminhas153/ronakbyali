@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 import { colorFor, tint } from '../../graphs/utils';
 import { toTitleCase } from '../../../lib/textCase';
@@ -42,6 +42,7 @@ export default function SearchSelect({
   const triggerRef = useRef(null);
   const searchRef = useRef(null);
   const listRef = useRef(null);
+  const committedRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -60,20 +61,41 @@ export default function SearchSelect({
   const canCreate = creatable && q && !options.some((o) => String(o).toLowerCase() === q);
   const rows = canCreate ? [...filtered, { create: query.trim() }] : filtered;
 
-  const close = (refocus = false) => {
+  const close = useCallback((refocus = false) => {
     setOpen(false);
     setQuery('');
     if (refocus) triggerRef.current?.focus();
-  };
-  const choose = (v) => { onChange(options.includes(v) ? v : toTitleCase(v)); close(true); };
+  }, []);
+  const choose = useCallback((v, refocus = true) => {
+    const existing = options.find((option) => String(option).toLowerCase() === String(v).trim().toLowerCase());
+    committedRef.current = true;
+    onChange(existing || toTitleCase(v));
+    close(refocus);
+  }, [close, onChange, options]);
+  const commitQuery = useCallback((refocus = false) => {
+    if (committedRef.current) {
+      close(refocus);
+      return;
+    }
+    committedRef.current = true;
+    const value = query.trim();
+    if (!value) {
+      close(refocus);
+      return;
+    }
+    const existing = options.find((option) => String(option).toLowerCase() === value.toLowerCase());
+    if (existing || creatable) choose(existing || value, refocus);
+    else close(refocus);
+  }, [choose, close, creatable, options, query]);
 
   useEffect(() => {
     if (!open) return undefined;
+    committedRef.current = false;
     searchRef.current?.focus();
-    const away = (e) => { if (!root.current?.contains(e.target)) close(); };
+    const away = (e) => { if (!root.current?.contains(e.target)) commitQuery(); };
     document.addEventListener('mousedown', away);
     return () => document.removeEventListener('mousedown', away);
-  }, [open]);
+  }, [open, commitQuery]);
 
   useEffect(() => setCursor(0), [q]);
   useEffect(() => {
@@ -88,7 +110,7 @@ export default function SearchSelect({
       const r = rows[cursor];
       if (r) choose(typeof r === 'string' ? r : r.create);
     } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
-    else if (e.key === 'Tab') close();
+    else if (e.key === 'Tab') commitQuery();
   };
 
   const onTriggerKey = (e) => {
@@ -109,7 +131,8 @@ export default function SearchSelect({
         aria-expanded={open}
         aria-controls={listId}
         aria-label={ariaLabel}
-        onClick={() => setOpen((o) => !o)}
+        aria-invalid={error || undefined}
+        onClick={() => (open ? commitQuery(true) : setOpen(true))}
         onKeyDown={onTriggerKey}
         className={`flex w-full min-w-0 items-center rounded-md border bg-surface text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none ${heightCls} ${
           narrow ? 'gap-1 pl-2.5 pr-2 text-[13px]' : 'gap-2 px-3 text-sm'
@@ -157,6 +180,9 @@ export default function SearchSelect({
             value={query}
             onChange={(e) => setQuery(toTitleCase(e.target.value))}
             onKeyDown={onKey}
+            onBlur={(e) => {
+              if (!root.current?.contains(e.relatedTarget)) commitQuery();
+            }}
             aria-label="Search options"
             aria-controls={listId}
             aria-activedescendant={open ? activeId : undefined}
@@ -183,6 +209,7 @@ export default function SearchSelect({
                 id={`${id}-opt-${i}`}
                 role="option"
                 aria-selected={!isCreate && r === value}
+                onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setCursor(i)}
                 onClick={() => choose(isCreate ? r.create : r)}
                 className={`flex h-9 cursor-pointer items-center gap-2.5 rounded-md px-3 text-sm transition-colors ${i === cursor ? 'bg-surface-alt' : ''}`}
