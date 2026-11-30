@@ -9,7 +9,6 @@ import ActionButton from '../../../ui/custom/button/ActionButton';
 import AdminSearchSelect from '../AdminSearchSelect';
 import SearchSelect from '../../../ui/custom/input/SearchSelect';
 import SelectionGrid from '../../../ui/custom/input/SelectionGrid';
-import ImageUploader from '../../../ui/custom/input/ImageUploader';
 import { getSaleStatus } from '../../../lib/saleMath';
 import { normalizeNumberInput } from '../../../lib/numberInput';
 import { toTitleCase } from '../../../lib/textCase';
@@ -39,6 +38,55 @@ const optionDraft = () => ({
 const optionId = () => globalThis.crypto?.randomUUID?.() || `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const rs = (n) => `Rs ${(Number(n) || 0).toLocaleString('en-PK')}`;
 
+/* ---------- optional extra details (size, color, ...) ---------- */
+
+// The name is picked from this list (or typed after choosing "Other"); the value is always typed by the admin.
+const ATTRIBUTE_PRESETS = ['Size', 'Color', 'Material', 'Fabric', 'Style', 'Fit', 'Pattern', 'Length', 'Season', 'Occasion'];
+const ATTR_CUSTOM = '__custom__';
+const ATTR_MAX = 10;
+const attrRow = () => ({ id: optionId(), preset: '', customName: '', value: '' });
+const attrName = (row) => String(row.preset === ATTR_CUSTOM ? row.customName : row.preset).trim();
+const parseAttributes = (raw) => {
+  let list = raw;
+  if (typeof raw === 'string') {
+    try { list = JSON.parse(raw || '[]'); } catch { list = []; }
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item) => item && String(item.name || '').trim() && String(item.value || '').trim())
+    .map((item) => {
+      const name = String(item.name).trim();
+      const preset = ATTRIBUTE_PRESETS.find((p) => p.toLowerCase() === name.toLowerCase());
+      return { id: optionId(), preset: preset || ATTR_CUSTOM, customName: preset ? '' : name, value: String(item.value).trim() };
+    });
+};
+// Saved as JSON text in the optional `extraAttributes` column: [{ "name": "Size", "value": "S, M, L" }]
+const serializeAttributes = (rows) => JSON.stringify(
+  rows
+    .map((row) => ({ name: attrName(row), value: row.value.trim().replace(/\s*,\s*/g, ', ').replace(/,\s*$/, '') }))
+    .filter((row) => row.name && row.value)
+);
+// Rows with nothing chosen and nothing typed are ignored; half-filled rows are errors.
+const validateAttributes = (rows) => {
+  const errors = {};
+  const seen = new Set();
+  rows.forEach((row) => {
+    const name = attrName(row);
+    const value = row.value.trim();
+    if (!row.preset && !value) return;
+    const found = {};
+    if (!name) found.name = row.preset === ATTR_CUSTOM ? 'Type a name.' : 'Choose a name.';
+    else if (name.length > 40) found.name = 'Use 40 characters or fewer.';
+    else if (seen.has(name.toLowerCase())) found.name = 'This name is already used.';
+    if (!value) found.value = 'Enter the value, e.g. S, M, L.';
+    else if (value.length > 200) found.value = 'Use 200 characters or fewer.';
+    if (name) seen.add(name.toLowerCase());
+    if (Object.keys(found).length) errors[row.id] = found;
+  });
+  const count = Object.keys(errors).length;
+  return { errors, message: count ? `Complete the ${count === 1 ? 'highlighted extra detail' : 'highlighted extra details'} or remove ${count === 1 ? 'it' : 'them'}.` : '' };
+};
+
 // Number fields that start at 0 are left EMPTY so "0" shows as a placeholder
 // (an empty box is saved as 0 by toPayload / validate).
 const ZERO_BLANK = ['order', 'discountPercentage', 'deliveryCharges', 'totalAvailable', 'sold'];
@@ -57,13 +105,14 @@ const initialForm = (product) => {
   return { ...form, slug: slugify(form.slug || form.name) };
 };
 const formFromDraft = (product, draft) => {
-  const form = { ...initialForm(product), ...(draft?.form || {}) };
+  const savedForm = draft?.form && typeof draft.form === 'object' ? draft.form : {};
+  const form = { ...initialForm(product), ...savedForm };
   form.tags = Array.isArray(form.tags) ? form.tags : [];
   form.customOptions = Array.isArray(form.customOptions) ? form.customOptions : [];
   return form;
 };
 const imageDescriptors = (items) => items.map((item) => ({
-  ...(item.id ? { kind: 'existing', id: item.id } : { kind: 'new' }),
+  ...(item.id ? { kind: 'existing', id: item.id } : { kind: 'new', key: item.key }),
   name: item.name || '',
 }));
 const initialImageItems = (product, descriptors, sample = false) => {
@@ -106,7 +155,7 @@ const restoreImageItems = (descriptors, files, sample = false) => {
     }
     const url = URL.createObjectURL(file);
     return {
-      key: url,
+      key: item.key || url,
       ...(sample ? { kind: 'new' } : {}),
       file,
       url,
@@ -125,6 +174,7 @@ const draftSnapshot = (draft) => ({
   moreOpen: draft.moreOpen,
   images: draft.images,
   sampleImages: draft.sampleImages,
+  extraAttributes: draft.extraAttributes ?? [],
 });
 const zeroBlank = (v) => (v == null || Number(v) === 0 ? '' : String(v));
 const text = (v) => (v == null ? '' : String(v));
@@ -149,17 +199,17 @@ const nameFromSlug = (value) => toTitleCase(value.split('-').filter(Boolean).joi
 function Field({ label, hint, error, optional, children, className = '', as: Tag = 'label' }) {
   return (
     <Tag
-      className={`block ${className}`}
+      className={`block min-w-0 ${className}`}
       data-field-error={error ? '' : undefined}
       tabIndex={error ? -1 : undefined}
     >
-      <span className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-medium text-text">
+      <span className={`mb-1.5 flex items-baseline justify-between gap-2 text-xs font-medium ${error ? 'text-error' : 'text-text'}`}>
         <span>{label}{optional && <span className="ml-1 font-normal text-muted">(optional)</span>}</span>
         {hint && <span className="font-normal text-muted">{hint}</span>}
       </span>
       {children}
       <span className={`grid transition-all duration-200 ${error ? 'mt-1 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
-        <span className="overflow-hidden text-xs text-error">{error}</span>
+        <span className="overflow-hidden text-xs font-medium text-error">{error}</span>
       </span>
     </Tag>
   );
@@ -451,20 +501,212 @@ function Notice({ notice, onClose }) {
   );
 }
 
-// Thumbnail: small server-resized preview first, full file if that fails.
+// Thumbnail: small server-resized preview first, then the full file, then a placeholder.
+// No lazy loading: inside the sliding drawer it could leave the image blank.
 function Thumb({ id, url, className }) {
-  const thumb = id ? productService.getThumbUrl?.(id) ?? null : null;
-  const [src, setSrc] = useState(thumb || url);
-  const failed = useRef(false);
+  const preview = id ? productService.getThumbUrl?.(id) ?? null : null;
+  const [src, setSrc] = useState(preview || url);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setSrc(preview || url);
+    setBroken(false);
+  }, [preview, url]);
+  if (broken || !src) {
+    return (
+      <span className="grid h-full w-full place-items-center bg-surface-alt text-muted" title="Image could not be loaded">
+        <ImagePlus size={22} aria-hidden="true" />
+      </span>
+    );
+  }
   return (
     <img
       src={src}
       alt=""
-      loading="lazy"
       decoding="async"
+      draggable={false}
       className={className}
-      onError={() => { if (!failed.current && url && src !== url) { failed.current = true; setSrc(url); } }}
+      onError={() => {
+        if (url && src !== url) setSrc(url);
+        else setBroken(true);
+      }}
     />
+  );
+}
+
+/* ---------- extra details: name picked from a list, value typed ---------- */
+
+function AttributesField({ rows, onChange, errors, onClearError, listError }) {
+  const usedNames = rows.map((row) => attrName(row).toLowerCase()).filter(Boolean);
+  const update = (id, patch) => {
+    onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+    onClearError(id);
+  };
+  return (
+    <div className="min-w-0 space-y-3">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted">
+          Nothing added. Add a size, color or any other detail you want highlighted on the product page.
+        </p>
+      )}
+      {rows.map((row) => {
+        const err = errors[row.id] || {};
+        const hasError = Boolean(err.name || err.value);
+        return (
+          <div
+            key={row.id}
+            data-field-error={hasError ? '' : undefined}
+            tabIndex={hasError ? -1 : undefined}
+            className={`animate-rise grid min-w-0 grid-cols-1 items-start gap-2 rounded-md p-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] ${
+              hasError ? 'border border-error/60 bg-error/5' : 'border border-border bg-bg'
+            }`}
+          >
+            <div className="min-w-0 space-y-2">
+              <select
+                aria-label="Detail name"
+                aria-invalid={Boolean(err.name) || undefined}
+                value={row.preset}
+                onChange={(e) => update(row.id, { preset: e.target.value })}
+                className={`${inputCls(err.name)} h-10`}
+              >
+                <option value="">Choose a name…</option>
+                {ATTRIBUTE_PRESETS.map((name) => (
+                  <option key={name} value={name} disabled={usedNames.includes(name.toLowerCase()) && attrName(row).toLowerCase() !== name.toLowerCase()}>
+                    {name}
+                  </option>
+                ))}
+                <option value={ATTR_CUSTOM}>Other (type my own)…</option>
+              </select>
+              {row.preset === ATTR_CUSTOM && (
+                <input
+                  aria-label="Custom detail name"
+                  value={row.customName}
+                  maxLength={40}
+                  onChange={(e) => update(row.id, { customName: toTitleCase(e.target.value) })}
+                  placeholder="e.g. Neckline"
+                  className={`${inputCls(err.name)} h-10`}
+                />
+              )}
+              {err.name && <p className="text-xs font-medium text-error">{err.name}</p>}
+            </div>
+            <div className="min-w-0">
+              <input
+                aria-label="Detail value"
+                aria-invalid={Boolean(err.value) || undefined}
+                value={row.value}
+                maxLength={200}
+                onChange={(e) => update(row.id, { value: e.target.value })}
+                placeholder="e.g. S, M, L, XL"
+                className={`${inputCls(err.value)} h-10`}
+              />
+              {err.value ? (
+                <p className="mt-1 text-xs font-medium text-error">{err.value}</p>
+              ) : (
+                <p className="mt-1 text-xs text-muted">Separate several values with commas.</p>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="Remove this detail"
+              onClick={() => { onChange(rows.filter((r) => r.id !== row.id)); onClearError(row.id); }}
+              className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        onClick={() => onChange([...rows, attrRow()])}
+        disabled={rows.length >= ATTR_MAX}
+        className="w-full rounded-md border border-dashed border-border px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {rows.length ? 'Add another detail' : 'Add a detail'}
+      </button>
+      {listError && <p role="alert" className="text-xs font-medium text-error">{listError}</p>}
+    </div>
+  );
+}
+
+/* ---------- image grid used for the custom-product sample images ---------- */
+
+// Same look as the product image grid: square cells that always fit the column, so nothing scrolls sideways.
+// Items: existing { key, kind: 'existing', id, url }  new { key, kind: 'new', file, url }
+function ImageGrid({ items, onChange, label, hint, max = 15, maxSizeMB = 25, error, disabled, onNotice }) {
+  const input = useRef(null);
+  const [over, setOver] = useState(false);
+
+  const add = (list) => {
+    const incoming = Array.from(list || []);
+    const images = incoming.filter(isImageFile);
+    if (images.length < incoming.length) onNotice?.('Please choose image files only.');
+    const fine = images.filter((file) => file.size <= maxSizeMB * 1024 * 1024);
+    if (fine.length < images.length) onNotice?.(`Images must be ${maxSizeMB} MB or smaller. Larger ones were skipped.`);
+    const room = Math.max(0, max - items.length);
+    if (fine.length > room) onNotice?.(`You can add up to ${max} images. The extra ones were skipped.`);
+    const created = fine.slice(0, room).map((file) => {
+      const url = URL.createObjectURL(file);
+      return { key: url, kind: 'new', file, url, name: '' };
+    });
+    if (created.length) onChange([...items, ...created]);
+  };
+  const remove = (item) => {
+    if (item.file) URL.revokeObjectURL(item.url);
+    onChange(items.filter((x) => x !== item));
+  };
+  const makeMain = (item) => onChange([item, ...items.filter((x) => x !== item)]);
+
+  return (
+    <div
+      data-field-error={error ? '' : undefined}
+      tabIndex={error ? -1 : undefined}
+      className={`min-w-0 rounded-md ${error ? 'border border-error/60 bg-error/5 p-2' : ''}`}
+    >
+      <div className="mb-1.5 flex items-baseline justify-between gap-2 text-xs font-medium">
+        <span className={error ? 'text-error' : 'text-text'}>{label}</span>
+        <span className="font-normal text-muted">{items.length}/{max}</span>
+      </div>
+      {hint && <p className="mb-2 text-xs text-muted">{hint}</p>}
+      <button
+        type="button"
+        disabled={disabled || items.length >= max}
+        onClick={() => input.current?.click()}
+        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); add(e.dataTransfer.files); }}
+        className={`flex w-full items-center justify-center gap-3 rounded-md border border-dashed px-4 py-5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+          over
+            ? 'border-accent bg-accent-soft text-accent'
+            : error
+              ? 'border-error bg-error/5 text-error'
+              : 'border-border bg-bg text-muted hover:border-accent hover:bg-accent-soft hover:text-accent'
+        }`}
+      >
+        <ImagePlus size={22} className="shrink-0" aria-hidden="true" />
+        <span className="text-left">
+          <span className="block font-medium">Click to upload images</span>
+          <span className="block text-xs opacity-80">Select several at once, or drag and drop them here</span>
+        </span>
+      </button>
+      {error && <p role="alert" className="mt-2 text-xs font-medium text-error">{error}</p>}
+      {items.length > 0 && (
+        <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4">
+          {items.map((item, i) => (
+            <div key={item.key} className="group relative aspect-square min-w-0 overflow-hidden rounded-md border border-border bg-bg">
+              <Thumb id={item.id} url={item.url} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+              {i === 0 && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-white">Main</span>}
+              <div className="absolute inset-x-0 bottom-0 flex justify-end gap-1 bg-gradient-to-t from-black/50 to-transparent p-1.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
+                {i !== 0 && (
+                  <button type="button" aria-label="Make main" onClick={() => makeMain(item)} className="grid h-7 w-7 place-items-center rounded bg-white/90 text-black"><Star size={14} /></button>
+                )}
+                <button type="button" aria-label="Remove image" onClick={() => remove(item)} className="grid h-7 w-7 place-items-center rounded bg-white/90 text-black"><X size={14} /></button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <input ref={input} type="file" accept="image/*" multiple hidden onChange={(e) => { add(e.target.files); e.target.value = ''; }} />
+    </div>
   );
 }
 
@@ -475,8 +717,8 @@ function DesignNameRow({ name, onSave, invalid = false }) {
   const [editing, setEditing] = useState(false);
   if (!editing) {
     return (
-      <div className="mt-1.5 flex items-center justify-between gap-1">
-        <span className={`truncate text-xs font-medium ${invalid ? 'text-error' : 'text-text'}`} title={name}>{name}</span>
+      <div className="mt-1.5 flex min-w-0 items-center justify-between gap-1">
+        <span className={`min-w-0 flex-1 truncate text-xs font-medium ${invalid ? 'text-error' : 'text-text'}`} title={name}>{name}</span>
         <button type="button" onClick={() => setEditing(true)} aria-label={`Edit the name of ${name}`} className="grid size-6 shrink-0 place-items-center rounded text-muted transition-colors hover:bg-surface-alt hover:text-text">
           <Pencil size={12} aria-hidden="true" />
         </button>
@@ -715,8 +957,10 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const [draftImageWarning, setDraftImageWarning] = useState('');
   const [draftStorageError, setDraftStorageError] = useState('');
   const fileInput = useRef(null);
+  const formRef = useRef(null);
   const draftFilesSaveRef = useRef(Promise.resolve());
   const initialDraftSnapshotRef = useRef(null);
+  const initialImageDraftSnapshotRef = useRef(null);
 
   const [form, setForm] = useState(() => formFromDraft(product, savedDraft));
   const [customOptions, setCustomOptions] = useState(() =>
@@ -730,6 +974,10 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const [editingOptionId, setEditingOptionId] = useState(savedDraft?.editingOptionId || null);
   const [optionEdit, setOptionEdit] = useState(() => savedDraft?.optionEdit || { label: '', price: '' });
   const [tagDraft, setTagDraft] = useState(savedDraft?.tagDraft || '');
+  const [extraAttributes, setExtraAttributes] = useState(() => (
+    Array.isArray(savedDraft?.extraAttributes) ? savedDraft.extraAttributes : parseAttributes(product?.extraAttributes)
+  ));
+  const [attrErrors, setAttrErrors] = useState({});
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const progress = useSaveProgress(saving);
@@ -756,14 +1004,25 @@ export default function ProductForm({ open, product, categories = [], groups = [
     moreOpen,
     images: imageDescriptors(images),
     sampleImages: imageDescriptors(sampleImages),
-  }), [form, customOptions, optionDrafts, editingOptionId, optionEdit, tagDraft, moreOpen, images, sampleImages]);
+    extraAttributes,
+  }), [form, customOptions, optionDrafts, editingOptionId, optionEdit, tagDraft, moreOpen, images, sampleImages, extraAttributes]);
   const currentDraftSnapshot = JSON.stringify(currentDraft);
+  const currentImageDraftSnapshot = JSON.stringify({
+    images: currentDraft.images,
+    sampleImages: currentDraft.sampleImages,
+  });
   if (initialDraftSnapshotRef.current === null) {
     initialDraftSnapshotRef.current = savedDraft
       ? JSON.stringify(draftSnapshot(savedDraft))
       : currentDraftSnapshot;
   }
+  if (initialImageDraftSnapshotRef.current === null) {
+    initialImageDraftSnapshotRef.current = savedDraft
+      ? JSON.stringify({ images: savedDraft.images, sampleImages: savedDraft.sampleImages })
+      : currentImageDraftSnapshot;
+  }
   const isDraftDirty = currentDraftSnapshot !== initialDraftSnapshotRef.current;
+  const areImageDraftsDirty = currentImageDraftSnapshot !== initialImageDraftSnapshotRef.current;
 
   const pushNotice = useCallback((message, tone = 'warning', preview = null) => {
     setNotices((cur) => [...cur, {
@@ -777,6 +1036,12 @@ export default function ProductForm({ open, product, categories = [], groups = [
 
   useEffect(() => {
     if (!savedDraft) return undefined;
+    const hasPendingImages = [savedDraft.images, savedDraft.sampleImages]
+      .some((items) => Array.isArray(items) && items.some((item) => !item?.id));
+    if (!hasPendingImages) {
+      setDraftRestoreComplete(true);
+      return undefined;
+    }
     let active = true;
     readProductFormDraftFiles(draftKey)
       .then((files) => {
@@ -787,7 +1052,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
         setSampleImages(restoredSamples.items);
         setDraftImageWarning(
           restoredImages.missing || restoredSamples.missing
-            ? 'Some unsaved images could not be restored. Please add them again before saving.'
+            ? 'Some unsaved images could not be restored. Review the image list before saving.'
             : ''
         );
         setDraftRestoreComplete(true);
@@ -801,8 +1066,8 @@ export default function ProductForm({ open, product, categories = [], groups = [
         setSampleImages(restoredSamples.items);
         setDraftImageWarning(
           restoredImages.missing || restoredSamples.missing
-            ? 'Some unsaved images could not be restored. Please add them again before saving.'
-            : 'Could not access saved draft images. Please check the images before saving.'
+            ? 'Some unsaved images could not be restored. Review the image list before saving.'
+            : ''
         );
         setDraftRestoreComplete(true);
       });
@@ -836,7 +1101,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
   }, [currentDraft, currentDraftSnapshot, draftKey, draftRestoreComplete, hasUnsavedDraft, isDraftDirty, savedDraft]);
 
   useEffect(() => {
-    if (!draftRestoreComplete || !isDraftDirty) return undefined;
+    if (!draftRestoreComplete || !areImageDraftsDirty) return undefined;
     const files = {
       images: images.map((image) => image.file || null),
       sampleImages: sampleImages.map((image) => image.file || null),
@@ -859,7 +1124,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
         setDraftStorageError('Draft text is saved, but its images could not be saved in this browser.');
       });
     return () => { active = false; };
-  }, [draftKey, draftRestoreComplete, images, isDraftDirty, sampleImages]);
+  }, [areImageDraftsDirty, currentImageDraftSnapshot, draftKey, draftRestoreComplete, images, sampleImages]);
 
   useEffect(() => {
     if (draftRestoreComplete && !isDraftDirty && !savedDraft && hasUnsavedDraft) {
@@ -1078,6 +1343,8 @@ export default function ProductForm({ open, product, categories = [], groups = [
         setEditingOptionId(null);
       }
       setErrors({});
+      setExtraAttributes(parseAttributes(p.extraAttributes));
+      setAttrErrors({});
       setMoreOpen(Boolean(p.discountName || p.costPrice || p.priceAdvance || p.priceCOD));
 
       pushNotice(`Details copied from “${p.name}”. Check the slug and price, then save.`, 'success');
@@ -1193,14 +1460,15 @@ export default function ProductForm({ open, product, categories = [], groups = [
     const picked = incoming.filter(isImageFile);
     if (picked.length < incoming.length) pushNotice('Please choose image files only.');
     if (picked.length) setErrors((current) => ({ ...current, images: undefined }));
-    setImages((cur) => {
-      const all = [...cur];
-      picked.forEach((file) => {
-        const url = URL.createObjectURL(file);
-        all.push({ key: url, file, url, name: defaultName(all.map((x) => x.name), all.length + 1) });
-      });
-      return all;
+    if (!picked.length) return;
+    // build the items OUTSIDE the state updater (updaters can run twice and would leak blob URLs)
+    const all = [...imagesRef.current];
+    picked.forEach((file) => {
+      const url = URL.createObjectURL(file);
+      all.push({ key: url, file, url, name: defaultName(all.map((x) => x.name), all.length + 1) });
     });
+    imagesRef.current = all;
+    setImages(all);
   };
   const updateSampleImages = (items) => {
     setSampleImages(items);
@@ -1233,6 +1501,9 @@ export default function ProductForm({ open, product, categories = [], groups = [
     if (copying) return;
     const formForValidation = customMode ? { ...form, totalAvailable: '0', sold: '0' } : { ...form, isCustom: false };
     const found = validate(formForValidation);
+    const attrCheck = validateAttributes(extraAttributes);
+    if (attrCheck.message) found.extraAttributes = attrCheck.message;
+    setAttrErrors(attrCheck.errors);
     const partialOptions = optionDrafts.some((row) => row.label.trim() || row.price !== '');
     if (customMode && customOptions.length === 0) found.customOptions = 'Add at least one customization.';
     if (customMode && partialOptions) found.customOptions = 'Add or remove the unfinished customization row.';
@@ -1255,24 +1526,27 @@ export default function ProductForm({ open, product, categories = [], groups = [
     setErrors(found);
     if (Object.keys(found).length) {
       const firstError = Object.values(found).find(Boolean);
-      pushNotice(`Please fix: ${firstError || 'review the highlighted fields before saving.'}`, 'warning', imagePreview(customMode ? sampleImages : images));
-      requestAnimationFrame(() => {
-        const target = document.querySelector('[data-field-error]');
+      const count = Object.values(found).filter(Boolean).length;
+      pushNotice(
+        `Please fix the ${count > 1 ? `${count} highlighted fields` : 'highlighted field'}: ${firstError || 'review the red fields before saving.'}`,
+        'warning',
+        imagePreview(customMode ? sampleImages : images),
+      );
+      // wait for the red state to render, then bring the first problem to the middle of the screen
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const target = formRef.current?.querySelector('[data-field-error]');
         if (!target) return;
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
         const control = target.matches('input, textarea, select, button, [tabindex]:not([tabindex="-1"])')
           ? target
           : target.querySelector('input, textarea, select, button, [tabindex]:not([tabindex="-1"])');
-        if (control) {
-          try {
-            control.focus({ preventScroll: true });
-          } catch {
-            control.focus();
-          }
-        } else {
-          target.focus();
+        const focusTarget = control || target;
+        try {
+          focusTarget.focus({ preventScroll: true });
+        } catch {
+          focusTarget.focus();
         }
-      });
+      }));
       return;
     }
     // What does this save really have to do? Images in the bucket are touched only when images changed:
@@ -1344,6 +1618,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
       if (needsUpload) progress.report('uploading', 1);
       progress.begin('saving', editing ? 'Saving changes' : 'Creating product');
       const data = productService.prepareProductData(payload);
+      data.extraAttributes = serializeAttributes(extraAttributes); // optional; '[]' when empty
       if (editing) await dispatch(updateProduct([product.$id, data])).unwrap();
       else await dispatch(addProduct([data])).unwrap();
 
@@ -1364,6 +1639,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
         await draftFilesSaveRef.current.catch(() => {});
         await clearProductFormDraftFiles(draftKey);
         initialDraftSnapshotRef.current = currentDraftSnapshot;
+        initialImageDraftSnapshotRef.current = currentImageDraftSnapshot;
         setDraftStorageError('');
         setDraftImageWarning('');
       } catch (error) {
@@ -1423,12 +1699,13 @@ export default function ProductForm({ open, product, categories = [], groups = [
         className={`absolute inset-0 bg-black/40 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0'}`}
       />
       <form
+        ref={formRef}
         onSubmit={submit}
         noValidate
         role="dialog"
         aria-modal="true"
         aria-label={editing ? `Edit ${noun}` : `Add ${noun}`}
-        className={`absolute right-0 top-0 flex h-full w-full max-w-2xl flex-col border-l border-border bg-bg shadow-soft transition-transform duration-[350ms] ease-[cubic-bezier(0.22,0.8,0.2,1)] ${
+        className={`absolute right-0 top-0 flex h-full w-full max-w-2xl flex-col overflow-hidden border-l border-border bg-bg shadow-soft transition-transform duration-[350ms] ease-[cubic-bezier(0.22,0.8,0.2,1)] ${
           shown ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
@@ -1455,7 +1732,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
           </button>
         </header>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+        <fieldset disabled={saving || !draftRestoreComplete} className="m-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden border-0 px-4 py-4 sm:px-6">
           {(draftImageWarning || draftStorageError) && (
             <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text">
               {draftImageWarning || draftStorageError}
@@ -1634,6 +1911,25 @@ export default function ProductForm({ open, product, categories = [], groups = [
             </Field>
           </Section>
 
+          <Section
+            title="Extra details"
+            subtitle="Optional. Pick a name like Size or Color and type its values. They are highlighted on the product page."
+            delay={140}
+          >
+            <div className="min-w-0 sm:col-span-2">
+              <AttributesField
+                rows={extraAttributes}
+                onChange={setExtraAttributes}
+                errors={attrErrors}
+                listError={errors.extraAttributes}
+                onClearError={(id) => {
+                  setAttrErrors((current) => (current[id] ? { ...current, [id]: undefined } : current));
+                  setErrors((current) => (current.extraAttributes ? { ...current, extraAttributes: undefined } : current));
+                }}
+              />
+            </div>
+          </Section>
+
           {customMode && (
             <Section title="Customizations" subtitle="Give customers clear choices and prices for their made-to-order product." delay={150}>
               <Field label="Instructions for the customer" hint={`${form.customDetails.length}/1000`} className="sm:col-span-2">
@@ -1757,18 +2053,17 @@ export default function ProductForm({ open, product, categories = [], groups = [
                 </button>
                 {(optionListError || errors.customOptions) && <p role="alert" className="text-xs text-error">{optionListError || errors.customOptions}</p>}
               </div>
-              <div className="sm:col-span-2" data-field-error={errors.sample ? '' : undefined}>
-                <ImageUploader
+              <div className="min-w-0 sm:col-span-2">
+                <ImageGrid
                   items={sampleImages}
                   onChange={updateSampleImages}
                   label="Sample images"
                   hint="Add up to 15. The first is the product's main image."
                   max={15}
-                  maxSizeMB={5}
                   error={errors.sample}
                   disabled={saving}
+                  onNotice={pushNotice}
                 />
-                {errors.sample && <p role="alert" className="mt-1 text-xs text-error">{errors.sample}</p>}
               </div>
             </Section>
           )}
@@ -1778,7 +2073,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
             style={{ animationDelay: '180ms' }}
             data-field-error={errors.images || errors.designs ? '' : undefined}
             tabIndex={errors.images || errors.designs ? -1 : undefined}
-            className={`animate-rise rounded-xl border bg-surface p-4 sm:p-5 ${
+            className={`animate-rise min-w-0 rounded-xl border bg-surface p-4 sm:p-5 ${
               errors.images || errors.designs ? 'border-error/60 ring-1 ring-error/30' : 'border-border'
             }`}
           >
@@ -1819,7 +2114,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
             {images.length > 0 && (
               <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4">
                 {images.map((img, i) => (
-                  <div key={img.key} className="animate-rise">
+                  <div key={img.key} className="animate-rise min-w-0">
                     <div className="group relative aspect-square overflow-hidden rounded-md border border-border bg-bg">
                       <Thumb id={img.id} url={img.url} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
                       {i === 0 && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-white">Main</span>}
@@ -1868,11 +2163,17 @@ export default function ProductForm({ open, product, categories = [], groups = [
               Reviews: {product.reviewCount || 0} · Rating {Number(product.ratingAverage || 0).toFixed(1)} / 5 (updated from customer reviews)
             </p>
           )}
-        </div>
+        </fieldset>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg px-4 py-3 sm:px-6">
           <div className="min-w-0 flex-1 text-sm text-muted">
-            {saving ? <SaveStatus progress={progress} saving={saving} /> : !hasProductImage ? 'Add at least one image to enable saving.' : ''}
+            {saving
+              ? <SaveStatus progress={progress} saving={saving} />
+              : !draftRestoreComplete
+                ? 'Restoring your saved draft…'
+                : !hasProductImage
+                  ? 'Add at least one image to enable saving.'
+                  : ''}
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} disabled={saving} className="btn btn-ghost">Cancel</button>
@@ -1880,7 +2181,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
               progress={progress}
               saving={saving}
               copying={copying}
-              disabled={saving || copying || !hasProductImage}
+              disabled={saving || copying || !hasProductImage || !draftRestoreComplete}
               idleLabel={editing ? 'Save changes' : 'Create product'}
             />
           </div>

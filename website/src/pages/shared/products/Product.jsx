@@ -1086,6 +1086,56 @@ function ProductRating({ product, summary }) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Extra details (size, color, ...) set by the admin, highlighted      */
+/* ------------------------------------------------------------------ */
+
+function parseProductAttributes(raw) {
+  let list = raw;
+  if (typeof raw === "string") {
+    try { list = JSON.parse(raw || "[]"); } catch { list = []; }
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => ({
+      name: String(item?.name ?? "").trim(),
+      values: String(item?.value ?? "").split(",").map((v) => v.trim()).filter(Boolean),
+    }))
+    .filter((item) => item.name && item.values.length);
+}
+
+const isColorAttribute = (name) => /^(colou?rs?)$/i.test(name);
+const isCssColor = (value) => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("color", value);
+
+function ProductAttributes({ product }) {
+  const items = parseProductAttributes(product.extraAttributes);
+  if (!items.length) return null;
+  return (
+    <section className="mt-4 min-w-0 rounded-2xl border border-accent/30 bg-accent-soft p-3.5 sm:p-4" aria-label="Product options">
+      <dl className="m-0 space-y-3.5">
+        {items.map(({ name, values }) => (
+          <div key={name} className="min-w-0">
+            <dt className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">{name}</dt>
+            <dd className="m-0 mt-1.5 flex min-w-0 flex-wrap gap-2">
+              {values.map((value) => (
+                <span
+                  key={value}
+                  className="inline-flex min-w-11 max-w-full items-center justify-center gap-2 break-words rounded-lg border border-accent/60 bg-surface px-3.5 py-1.5 text-sm font-semibold text-text shadow-soft"
+                >
+                  {isColorAttribute(name) && isCssColor(value) && (
+                    <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full border border-border" style={{ backgroundColor: value }} />
+                  )}
+                  {value}
+                </span>
+              ))}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function Details({ product, ratingSummary }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
@@ -1446,6 +1496,9 @@ function Details({ product, ratingSummary }) {
             ? `${lowStock ? "Only " : ""}${stockCount} left in stock`
             : "In stock"}
       </p>
+
+      {/* extra details: size, color, ... */}
+      <ProductAttributes product={product} />
 
       {/* buy box */}
       {product.isCustom === true ? (

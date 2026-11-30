@@ -58,7 +58,8 @@ export default function SearchSelect({
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(() => options.filter((o) => String(o).toLowerCase().includes(q)), [options, q]);
-  const canCreate = creatable && q && !options.some((o) => String(o).toLowerCase() === q);
+  const alreadySelected = value && String(value).trim().toLowerCase() === q;
+  const canCreate = creatable && q && !alreadySelected && !options.some((o) => String(o).toLowerCase() === q);
   const rows = canCreate ? [...filtered, { create: query.trim() }] : filtered;
 
   const close = useCallback((refocus = false) => {
@@ -78,15 +79,16 @@ export default function SearchSelect({
       return;
     }
     committedRef.current = true;
-    const value = query.trim();
-    if (!value) {
+    const queryValue = query.trim();
+    if (!queryValue) {
       close(refocus);
       return;
     }
-    const existing = options.find((option) => String(option).toLowerCase() === value.toLowerCase());
-    if (existing || creatable) choose(existing || value, refocus);
+    const existing = options.find((option) => String(option).toLowerCase() === queryValue.toLowerCase())
+      || (String(value).trim().toLowerCase() === queryValue.toLowerCase() ? value : null);
+    if (existing || creatable) choose(existing || queryValue, refocus);
     else close(refocus);
-  }, [choose, close, creatable, options, query]);
+  }, [choose, close, creatable, options, query, value]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -107,8 +109,15 @@ export default function SearchSelect({
     else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(c - 1, 0)); }
     else if (e.key === 'Enter') {
       e.preventDefault();
-      const r = rows[cursor];
-      if (r) choose(typeof r === 'string' ? r : r.create);
+      const typed = query.trim();
+      const exact = options.find((option) => String(option).toLowerCase() === typed.toLowerCase());
+      if (exact) choose(exact);
+      else if (value && String(value).trim().toLowerCase() === typed.toLowerCase()) choose(value);
+      else if (creatable && typed) choose(typed);
+      else {
+        const r = rows[cursor];
+        if (r) choose(typeof r === 'string' ? r : r.create);
+      }
     } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
     else if (e.key === 'Tab') commitQuery();
   };
