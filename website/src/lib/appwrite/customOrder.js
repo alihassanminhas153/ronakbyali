@@ -110,7 +110,7 @@ export class CustomOrderService {
             entries: form.customEntries || {},
             quantity: count,
         });
-        if (customPricing.missing.length) return this._fail('Enter a valid size or amount for each selected customization.');
+        if (customPricing.missing.length) return this._fail('Enter valid text, size, or amount for each selected customization.');
         const pricedSelections = customPricing.lines.map((line) => ({
             ...line,
             price: line.each,

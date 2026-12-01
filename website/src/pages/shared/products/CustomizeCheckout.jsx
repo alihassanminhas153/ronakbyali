@@ -1,14 +1,12 @@
 // src/pages/shared/products/CustomizeCheckout.jsx
 //
 // Customization order, in steps that slide sideways like a marquee:
-//   1. Your details   saved profile / last order filled in, everything editable except the username
-//   2. Your order     product image, size / color picks, customizations (fixed or per unit), quantity,
-//                     reference images, delivery and a live price summary
-//   3. Account        guests only: Google, or a password, then the request is sent
+//   1. Your order     product image, size / color picks, customizations, quantity, references and live price
+//   2. Your details   saved profile / last order, delivery address and account options
 //
 // Reference images survive the Google sign-in redirect: they are kept in IndexedDB (lib/pendingFiles).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useDispatch, useSelector } from 'react-redux';
 import { Check, ChevronLeft, Minus, Plus } from 'lucide-react';
 
@@ -20,13 +18,15 @@ import { getDeliveryChargesForLines } from '../../../store/slices/cartSlice';
 import { placeGuestCustomOrder } from '../../../store/slices/checkoutThunks';
 import { PATHS } from '../../../router/path';
 import { clearDraft, fillFromProfile, loadDraft, saveDraft, validateDetails } from '../../../lib/checkoutDraft';
-import { isAreaUnit, lengthUnitOf, parseCustomOptions, priceCustomSelection } from '../../../lib/customPricing';
+import { isAreaUnit, lengthUnitOf, MAX_CUSTOM_TEXT_LENGTH, parseCustomOptions, priceCustomSelection } from '../../../lib/customPricing';
 import { isColorAttribute, isCssColor, parseProductAttributes } from '../../../lib/productAttributes';
 import { clearPending, loadPending, savePending } from '../../../lib/pendingFiles';
 import { normalizeNumberInput } from '../../../lib/numberInput';
+import { generatePassword } from '../../../lib/generatePassword';
 import productService from '../../../lib/appwrite/product';
 import { getEffectivePricing } from '../../../lib/saleMath';
-import { GoogleButton, OrDivider, PasswordField } from '../../../ui/custom/checkout/CheckoutParts';
+import { GoogleButton, OrDivider } from '../../../ui/custom/checkout/CheckoutParts';
+import PasswordNotice from '../../../ui/custom/checkout/PasswordNotice';
 import PageHeader from '../../../ui/custom/PageHeader';
 import TextInput from '../../../ui/custom/input/TextInput';
 import SelectInput from '../../../ui/custom/input/SelectInput';
@@ -42,7 +42,7 @@ const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_FILES = 5;
 const PENDING_TTL = 24 * 60 * 60 * 1000;
-const STEP_LABELS = ['Your details', 'Your order', 'Account'];
+const STEP_LABELS = ['Your order', 'Your details'];
 const money = (value) => `Rs ${Number(value || 0).toLocaleString('en-PK')}`;
 const baseForm = { customerName: '', customerPhone: '', customerEmail: '', city: '', address: '', notes: '', deliveryType: 'regular' };
 
@@ -108,6 +108,7 @@ export default function CustomizeCheckout() {
   const { slug } = useParams();
   const dispatch = useDispatch();
   const location = useLocation();
+  const navigate = useNavigate();
   const profile = useSelector((state) => state.auth.profile);
   const product = useSelector(selectProductDetail);
   const productStatus = useSelector(selectProductDetailStatus);
@@ -121,26 +122,27 @@ export default function CustomizeCheckout() {
   const [form, setForm] = useState(saved.form);
   const [selectedIds, setSelectedIds] = useState(saved.draft?.selectedIds || []);
   const [quantity, setQuantity] = useState(saved.draft?.quantity || 1);
-  const [entries, setEntries] = useState({}); // option id -> { a, b }  (width/height, or one amount)
-  const [picks, setPicks] = useState({}); // attribute name -> selected values
-  const [attributeCounts, setAttributeCounts] = useState({});
-  const [password, setPassword] = useState('');
-  const [step, setStep] = useState(0);
+  const [entries, setEntries] = useState(saved.draft?.entries || {}); // option id -> size, amount, or customer text
+  const [picks, setPicks] = useState(saved.draft?.picks || {}); // attribute name -> selected values
+  const [attributeCounts, setAttributeCounts] = useState(saved.draft?.attributeCounts || {});
+  const [step, setStep] = useState(saved.draft?.step ?? (location.state?.reopenCustomizeCheckout ? 1 : 0));
   const [moving, setMoving] = useState(false);
   const [errors, setErrors] = useState({});
   const [fileError, setFileError] = useState('');
-  const [submitError, setSubmitError] = useState('');
+  const [submitError, setSubmitError] = useState(location.state?.checkoutError || '');
+  const [existingAccount, setExistingAccount] = useState(false);
   const [deliveryCharge, setDeliveryCharge] = useState(0);
   const [deliveryError, setDeliveryError] = useState('');
   const [deliveryLoading, setDeliveryLoading] = useState(false);
   const [restored, setRestored] = useState(false);
+  const [created, setCreated] = useState(null);
   const [needsFiles] = useState(Boolean(saved.draft?.needsReferenceFiles || saved.draft?.hasReferenceFiles || location.state?.needsReferenceFiles));
   const fileInput = useRef(null);
   const trackRef = useRef(null);
   const moveTimer = useRef(null);
   const referenceFiles = useReferenceFiles();
 
-  const panes = profile ? 2 : 3;
+  const panes = 2;
   const idx = Math.min(step, panes - 1);
 
   useEffect(() => {
@@ -301,7 +303,8 @@ export default function CustomizeCheckout() {
     clearError('selectedIds');
   };
   const setEntry = (id, key, value) => {
-    setEntries((current) => ({ ...current, [id]: { ...current[id], [key]: normalizeNumberInput(value) } }));
+    const nextValue = key === 'text' ? value : normalizeNumberInput(value);
+    setEntries((current) => ({ ...current, [id]: { ...current[id], [key]: nextValue } }));
     clearError(`entry:${id}`);
   };
   const togglePick = (name, value) => {
@@ -321,8 +324,15 @@ export default function CustomizeCheckout() {
     }));
     clearError(`attr:${name}`);
   };
-  const changeAttributeCount = (name, value, count) => {
-    setAttributeCounts((current) => ({ ...current, [name]: { ...current[name], [value]: count } }));
+  const changeAttributeCount = (name, value, delta) => {
+    const currentCount = Number(attributeCounts[name]?.[value]) || 1;
+    const total = valuesSelected(picks, name).reduce(
+      (sum, selected) => sum + (Number(attributeCounts[name]?.[selected]) || 0),
+      0,
+    );
+    if (delta > 0 && total >= 50) return;
+    const count = Math.max(1, Math.min(50, currentCount + delta));
+    setAttributeCounts((current) => ({ ...current, [name]: { ...current[name], [value]: String(count) } }));
     clearError(`attr:${name}`);
   };
   const changeQuantity = (value) => {
@@ -377,7 +387,9 @@ export default function CustomizeCheckout() {
     if (options.length && !selectedIds.length) found.selectedIds = 'Choose at least one customization.';
     extras.missing.forEach((id) => {
       const option = options.find((item) => item.id === id);
-      found[`entry:${id}`] = isAreaUnit(option?.unit) ? 'Enter the width and the height.' : 'Enter the amount.';
+      found[`entry:${id}`] = option?.type === 'text'
+        ? `Enter the text to customize (up to ${MAX_CUSTOM_TEXT_LENGTH} characters).`
+        : isAreaUnit(option?.unit) ? 'Enter the width and the height.' : 'Enter the amount.';
     });
     if (!attributes.length) {
       const count = Number(quantity);
@@ -390,7 +402,7 @@ export default function CustomizeCheckout() {
 
   // sent inside `form` (the order thunks forward it untouched); customOrder.js re-prices everything from the product
   const customEntries = Object.fromEntries(
-    extras.lines.filter((line) => line.type === 'perUnit').map((line) => [line.id, line.entry || {}]),
+    extras.lines.filter((line) => line.type === 'perUnit' || line.type === 'text').map((line) => [line.id, line.entry || {}]),
   );
   const customAttributes = Object.fromEntries(attributes.map((attr) => [
     attr.name,
@@ -411,7 +423,8 @@ export default function CustomizeCheckout() {
     const result = profile
       ? await dispatch(placeCustomOrder({ ...payload, toast: true }))
       : await dispatch(placeGuestCustomOrder({ ...payload, password: guestPassword }));
-    if (placeCustomOrder.fulfilled.match(result) || placeGuestCustomOrder.fulfilled.match(result)) {
+    const placed = placeCustomOrder.fulfilled.match(result) || placeGuestCustomOrder.fulfilled.match(result);
+    if (placed) {
       clearDraft();
       clearPending(draftKey).catch(() => {});
       referenceFiles.clear();
@@ -421,19 +434,30 @@ export default function CustomizeCheckout() {
       setPicks({});
       setAttributeCounts({});
       setQuantity(1);
-      setPassword('');
       setStep(0);
-    } else if (result.payload && typeof result.payload === 'string') {
-      setSubmitError(result.payload);
+      if (placeGuestCustomOrder.fulfilled.match(result) && result.meta?.accountCreated) {
+        setCreated({ email: form.customerEmail.trim().toLowerCase(), password: guestPassword });
+      }
+    } else {
+      const message = String(result.payload || result.error?.message || 'Could not place your customization request.');
+      if (placeGuestCustomOrder.rejected.match(result) && result.meta?.accountCreated) {
+        setCreated({ email: form.customerEmail.trim().toLowerCase(), password: guestPassword });
+      }
+      const alreadyExists = /wrong email or password/i.test(message);
+      setExistingAccount(alreadyExists);
+      setSubmitError(alreadyExists
+        ? 'This email already has an account. Sign in to that account or continue with Google.'
+        : message);
     }
   };
 
   const handlePrimary = async (event) => {
     event.preventDefault();
     setSubmitError('');
+    setExistingAccount(false);
 
     if (idx === 0) {
-      const found = checkDetails();
+      const found = checkOrder();
       setErrors(found);
       if (Object.keys(found).length) {
         revealError(0, Object.keys(found)[0]);
@@ -447,29 +471,23 @@ export default function CustomizeCheckout() {
       const details = checkDetails();
       if (Object.keys(details).length) {
         setErrors(details);
-        goTo(0);
-        revealError(0, Object.keys(details)[0]);
+        revealError(1, Object.keys(details)[0]);
         return;
       }
       const found = checkOrder();
       setErrors(found);
       if (Object.keys(found).length) {
-        revealError(1);
+        goTo(0);
+        revealError(0, Object.keys(found)[0]);
         return;
       }
-      if (deliveryError || deliveryLoading) return;
+      if (deliveryError || deliveryLoading) {
+        if (deliveryError) setSubmitError(deliveryError);
+        return;
+      }
       if (profile) await place();
-      else goTo(2);
-      return;
+      else await place(generatePassword());
     }
-
-    if (password.length < 8) {
-      setErrors({ password: 'Use at least 8 characters.' });
-      revealError(2);
-      return;
-    }
-    setErrors({});
-    await place(password);
   };
 
   const continueGoogle = async () => {
@@ -480,24 +498,65 @@ export default function CustomizeCheckout() {
       slug: product.slug,
       selectedIds,
       quantity: qty,
-      form,
+      entries,
+      picks,
+      attributeCounts,
+      step: 1,
+      form: { ...form, deliveryCharges: deliveryCharge, customEntries, customAttributes },
       hasReferenceFiles: referenceFiles.files.length > 0,
       returnPath: location.pathname,
     });
     if (!ok) {
-      setSubmitError('Could not save your customization details. Please continue with email and password instead.');
+      setSubmitError('Could not save your checkout details. Please try Google again or continue with the form.');
       return;
     }
     try {
       // wait for the files to be stored BEFORE the page leaves for Google
       await savePending(draftKey, {
         files: referenceFiles.files.map((item) => item.file),
-        state: { selectedIds, quantity, entries, picks, attributeCounts, step: 1 },
+        state: { selectedIds, quantity: qty, entries, picks, attributeCounts, step: 1 },
       });
     } catch (error) {
       console.error('Could not keep the reference images for sign-in:', error);
     }
     dispatch(continueWithGoogle());
+  };
+
+  const signInWithExistingAccount = async () => {
+    const hasFiles = referenceFiles.files.length > 0;
+    const ok = saveDraft({
+      isCustom: true,
+      productId: product.$id,
+      slug: product.slug,
+      selectedIds,
+      quantity: qty,
+      entries,
+      picks,
+      attributeCounts,
+      step: 1,
+      form: { ...form, deliveryCharges: deliveryCharge, customEntries, customAttributes },
+      hasReferenceFiles: hasFiles,
+      returnPath: location.pathname,
+    });
+    if (!ok) {
+      setSubmitError('Could not save your checkout details. Please try signing in again.');
+      return;
+    }
+    try {
+      await savePending(draftKey, {
+        files: referenceFiles.files.map((item) => item.file),
+        state: { selectedIds, quantity: qty, entries, picks, attributeCounts, step: 1 },
+      });
+    } catch (error) {
+      console.error('Could not keep the customization for sign-in:', error);
+      if (hasFiles) {
+        setSubmitError('Could not save your reference images for sign-in. Please use Google or place the request here.');
+        return;
+      }
+    }
+    navigate(PATHS.signin, {
+      state: { from: { pathname: location.pathname, search: location.search } },
+    });
   };
 
   if (productStatus === 'failed') return <NotFound message="This product is not available for customization." />;
@@ -516,6 +575,13 @@ export default function CustomizeCheckout() {
             <Link className="btn btn-ghost" to={PATHS.products}>Continue shopping</Link>
           </div>
         </section>
+        <PasswordNotice
+          open={Boolean(created)}
+          email={created?.email}
+          password={created?.password || ''}
+          orderPlaced
+          onDone={() => setCreated(null)}
+        />
       </div>
     );
   }
@@ -525,14 +591,14 @@ export default function CustomizeCheckout() {
   const sampleImages = [...new Set([...(product.imageIds || []), ...(product.customFileId ? [product.customFileId] : [])])]
     .map((id) => productService.getImageUrl(id));
   const busy = placeStatus === 'loading';
-  const blocked = busy || (idx >= 1 && (deliveryLoading || Boolean(deliveryError)));
+  const blocked = busy || (idx === 1 && deliveryLoading);
   const showFilesWarning = needsFiles && restored && referenceFiles.files.length === 0;
 
   const primaryLabel = idx === 0
     ? 'Next'
-    : idx === 1
-      ? (profile ? (busy ? 'Sending request…' : `Send request · ${money(total)}`) : `Buy · ${money(total)}`)
-      : (busy ? 'Please wait…' : 'Create account & send request');
+    : profile
+      ? (busy ? 'Sending request…' : `Send request · ${money(total)}`)
+      : (busy ? 'Please wait…' : `Create account & send request · ${money(total)}`);
 
   // pane wrapper: the inactive panes collapse once the slide has finished so the page is only as tall as the active step
   const paneProps = (n) => {
@@ -587,12 +653,18 @@ export default function CustomizeCheckout() {
           <div
             ref={trackRef}
             className="flex items-start transition-transform duration-300 ease-out motion-reduce:transition-none"
-            style={{ width: `${panes * 100}%`, transform: `translateX(-${idx * (100 / panes)}%)` }}
+            style={{ width: `${panes * 100}%`, transform: `translateX(${idx === 0 ? '-50%' : '0'})` }}
           >
-            {/* ---------- 1. your details ---------- */}
-            <div {...paneProps(0)}>
+            {/* ---------- 2. account and delivery details ---------- */}
+            <div {...paneProps(1)}>
               <section className={cardCls} aria-labelledby="custom-customer-heading">
-                <h2 id="custom-customer-heading" className="text-lg font-semibold text-text">Your details</h2>
+                <h2 id="custom-customer-heading" className="text-lg font-semibold text-text">Your account and delivery details</h2>
+                {!profile && (
+                  <>
+                    <GoogleButton onClick={continueGoogle} disabled={busy} />
+                    <OrDivider />
+                  </>
+                )}
                 {profile?.username && (
                   <div className="min-w-0">
                     <span className="mb-1.5 block text-sm font-medium text-text">Username</span>
@@ -611,8 +683,8 @@ export default function CustomizeCheckout() {
               </section>
             </div>
 
-            {/* ---------- 2. your order ---------- */}
-            <div {...paneProps(1)}>
+            {/* ---------- 1. product and customization ---------- */}
+            <div {...paneProps(0)}>
               <div className="min-w-0 space-y-4">
                 <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface" aria-labelledby="custom-product-summary">
                   {productImage && <img src={productImage} alt={product.name} className="h-40 w-full object-cover sm:hidden" />}
@@ -645,6 +717,10 @@ export default function CustomizeCheckout() {
                     <h2 id="custom-attributes-heading" className="text-lg font-semibold text-text">Choose your options</h2>
                     {attributes.map((attr) => {
                       const error = errors[`attr:${attr.name}`];
+                      const totalSelected = valuesSelected(picks, attr.name).reduce(
+                        (sum, selected) => sum + (Number(attributeCounts[attr.name]?.[selected]) || 0),
+                        0,
+                      );
                       return (
                         <div key={attr.name} data-field-error={error ? '' : undefined} tabIndex={error ? -1 : undefined} className={`min-w-0 rounded-lg ${error ? 'border border-error/60 bg-error/5 p-2' : ''}`}>
                           <p className={`mb-2 text-sm font-medium ${error ? 'text-error' : 'text-text'}`}>{attr.name}</p>
@@ -659,8 +735,9 @@ export default function CustomizeCheckout() {
                                     aria-checked={on}
                                     aria-label={`${value}${isColorAttribute(attr.name) ? '' : ` ${attr.name}`}`}
                                     onClick={() => togglePick(attr.name, value)}
+                                    disabled={!on && totalSelected >= 50}
                                     title={value}
-                                    className={`inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                                    className={`inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                                       on ? 'border-accent bg-accent-soft text-accent' : 'border-border bg-bg text-text hover:border-accent/60'
                                     }`}
                                   >
@@ -670,18 +747,29 @@ export default function CustomizeCheckout() {
                                     {on && <Check size={14} aria-hidden="true" />}
                                   </button>
                                   {on && (
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      max="50"
-                                      step="1"
-                                      inputMode="numeric"
-                                      aria-label={`Quantity of ${value} ${attr.name}`}
-                                      value={quantityForValue(attributeCounts, attr.name, value)}
-                                      onChange={(event) => changeAttributeCount(attr.name, value, event.target.value)}
-                                      aria-invalid={Boolean(error) || undefined}
-                                      className={`${fieldCls(error)} h-10 w-20 shrink-0 text-center`}
-                                    />
+                                    <div className="flex h-10 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1">
+                                      <button
+                                        type="button"
+                                        aria-label={`Decrease quantity of ${value} ${attr.name}`}
+                                        disabled={Number(quantityForValue(attributeCounts, attr.name, value)) <= 1}
+                                        onClick={() => changeAttributeCount(attr.name, value, -1)}
+                                        className="grid size-8 place-items-center rounded text-text transition hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-40"
+                                      >
+                                        <Minus size={14} aria-hidden="true" />
+                                      </button>
+                                      <output aria-live="polite" className="min-w-6 text-center text-sm font-semibold tabular-nums text-text">
+                                        {quantityForValue(attributeCounts, attr.name, value) || '1'}
+                                      </output>
+                                      <button
+                                        type="button"
+                                        aria-label={`Increase quantity of ${value} ${attr.name}`}
+                                        disabled={Number(quantityForValue(attributeCounts, attr.name, value)) >= 50 || totalSelected >= 50}
+                                        onClick={() => changeAttributeCount(attr.name, value, 1)}
+                                        className="grid size-8 place-items-center rounded text-text transition hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-40"
+                                      >
+                                        <Plus size={14} aria-hidden="true" />
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
                               );
@@ -719,6 +807,22 @@ export default function CustomizeCheckout() {
                                 {perUnit ? `${money(option.price)} / ${option.unit}` : `+ ${money(option.price)}`}
                               </span>
                             </label>
+                            {checked && option.type === 'text' && (
+                              <div data-field-error={entryError ? '' : undefined} tabIndex={entryError ? -1 : undefined} className="min-w-0 space-y-1.5 border-t border-border px-3 pb-3 pt-2.5">
+                                <label className="block min-w-0">
+                                  <span className="mb-1 block text-xs font-medium text-muted">Text to customize</span>
+                                  <input
+                                    type="text"
+                                    maxLength={MAX_CUSTOM_TEXT_LENGTH}
+                                    value={entry.text ?? ''}
+                                    onChange={(event) => setEntry(option.id, 'text', event.target.value)}
+                                    aria-invalid={Boolean(entryError) || undefined}
+                                    className={fieldCls(entryError)}
+                                  />
+                                </label>
+                                {entryError && <p role="alert" className="text-xs font-medium text-error">{entryError}</p>}
+                              </div>
+                            )}
                             {checked && perUnit && (
                               <div data-field-error={entryError ? '' : undefined} tabIndex={entryError ? -1 : undefined} className="min-w-0 space-y-2 border-t border-border px-3 pb-3 pt-2.5">
                                 {area ? (
@@ -863,6 +967,7 @@ export default function CustomizeCheckout() {
                     <div key={item.id} className="flex justify-between gap-3 text-sm text-muted">
                       <span className="min-w-0 break-words">
                         {item.label}
+                        {item.type === 'text' && item.text ? ` · “${item.text}”` : ''}
                         {item.type === 'perUnit' && item.measure ? ` (${item.measure} ${item.unit})` : ''} × {qty || 0}
                       </span>
                       <span className="shrink-0 tabular-nums">{money(item.total)}</span>
@@ -882,29 +987,23 @@ export default function CustomizeCheckout() {
               </div>
             </div>
 
-            {/* ---------- 3. account (guests) ---------- */}
-            {!profile && (
-              <div {...paneProps(2)}>
-                <section className={cardCls} aria-labelledby="custom-account-heading">
-                  <h2 id="custom-account-heading" className="text-lg font-semibold text-text">Create or sign in to your account</h2>
-                  <GoogleButton onClick={continueGoogle} disabled={busy} />
-                  <OrDivider />
-                  <div className="min-w-0 rounded-md border border-border bg-surface-alt px-3 py-2 text-sm">
-                    <span className="text-muted">Email: </span>
-                    <span className="break-all font-medium text-text">{form.customerEmail}</span>
-                  </div>
-                  <PasswordField value={password} onChange={(event) => { setPassword(event.target.value); clearError('password'); }} error={errors.password} autoComplete="new-password" />
-                  <p className="flex justify-between gap-3 text-sm font-semibold text-text">
-                    <span>Total</span>
-                    <span className="tabular-nums">{money(total)}</span>
-                  </p>
-                </section>
-              </div>
-            )}
           </div>
         </div>
 
-        {(placeError || submitError) && <p role="alert" className="mt-4 text-sm font-medium text-error">{placeError || submitError}</p>}
+        {(placeError || submitError || deliveryError) && (
+          <div className="mt-4 text-sm font-medium text-error">
+            <p role="alert">{placeError || submitError || deliveryError}</p>
+            {existingAccount && !profile && (
+              <button
+                type="button"
+                onClick={signInWithExistingAccount}
+                className="mt-1 underline underline-offset-2"
+              >
+                Sign in to your account
+              </button>
+            )}
+          </div>
+        )}
 
         {/* fixed to the bottom of the screen on phones */}
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-bg/95 p-3 backdrop-blur sm:static sm:z-auto sm:mt-4 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
@@ -930,6 +1029,13 @@ export default function CustomizeCheckout() {
           </div>
         </div>
       </form>
+      <PasswordNotice
+        open={Boolean(created)}
+        email={created?.email}
+        password={created?.password || ''}
+        orderPlaced={false}
+        onDone={() => setCreated(null)}
+      />
     </div>
   );
 }

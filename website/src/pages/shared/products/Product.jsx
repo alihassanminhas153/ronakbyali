@@ -74,7 +74,7 @@ import { selectSalesList } from "../../../store/slices/saleSlice";
 import { getEffectivePricing } from "../../../lib/saleMath";
 import { isProductOutOfStock } from "../../../lib/productStock";
 import ProductCheckoutDrawer from "./ProductCheckoutDrawer";
-import { loadDraft } from "../../../lib/checkoutDraft";
+import { loadDraft, saveDraft } from "../../../lib/checkoutDraft";
 import PageArt from "../../../ui/art/PageArt";
 import DeliveryArt from "../../../ui/art/DeliveryArt";
 import NoPhotoArt from "../../../ui/art/NoPhotoArt";
@@ -1296,13 +1296,15 @@ function Details({ product, ratingSummary }) {
 
   // Back from Google login with something still missing: reopen the form.
   useEffect(() => {
-    if (reopened.current || !location.state?.reopenCheckout || !authProfile) return;
+    const draft = loadDraft();
+    const reopenAfterSignin = draft?.reopenAfterSignin && draft.productId === product.$id;
+    if (reopened.current || (!location.state?.reopenCheckout && !reopenAfterSignin) || !authProfile) return;
     if (!inStock || room < 1) return;
     reopened.current = true;
-    const draft = loadDraft();
     if (draft?.productId === product.$id) {
       setQty(Math.min(maxQty, Math.max(1, Number(draft.quantity) || 1)));
       if (Array.isArray(draft.designs)) setDraftPicks(draft.designs);
+      if (reopenAfterSignin) saveDraft({ ...draft, reopenAfterSignin: false });
     }
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
     openCheckout();

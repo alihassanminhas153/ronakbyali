@@ -73,6 +73,7 @@ const ATTRIBUTE_SUGGESTIONS = {
 const PRICING_TYPE_OPTIONS = [
   { value: 'fixed', label: 'Fixed price' },
   { value: 'perUnit', label: 'Price per unit' },
+  { value: 'text', label: 'Customer text' },
 ];
 const suggestionsFor = (name) => {
   const key = String(name || '').trim().toLowerCase();
@@ -719,7 +720,7 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
   );
 }
 
-/* ---------- one customization: fixed price, or a rate per unit (e.g. Rs 10 per square inch) ---------- */
+/* ---------- one customization: fixed price, per-unit pricing, or customer text ---------- */
 
 function OptionFields({ value, errors, onChange }) {
   const perUnit = value.type === 'perUnit';
@@ -1162,6 +1163,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
   });
   const [draftRestoreComplete, setDraftRestoreComplete] = useState(!savedDraft);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(Boolean(savedDraft));
+  const [clearingDraft, setClearingDraft] = useState(false);
   const [draftImageWarning, setDraftImageWarning] = useState('');
   const [draftStorageError, setDraftStorageError] = useState('');
   const fileInput = useRef(null);
@@ -1241,6 +1243,69 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }]);
   }, []);
   const closeNotice = useCallback((id) => setNotices((cur) => cur.filter((n) => n.id !== id)), []);
+
+  const discardSavedDraft = async () => {
+    if (clearingDraft) return;
+    setClearingDraft(true);
+    setDraftStorageError('');
+
+    const resetForm = initialForm(product);
+    const resetCustomOptions = optionsFromProduct(product);
+    const resetOptionDrafts = [optionDraft()];
+    const resetImages = initialImageItems(product);
+    const resetSampleImages = initialImageItems(product, undefined, true);
+    const resetAttributes = parseAttributes(product?.extraAttributes);
+    const resetMoreOpen = Boolean(product && (product.discountName || product.costPrice || product.priceAdvance || product.priceCOD));
+    const cleanSnapshot = JSON.stringify(draftSnapshot({
+      form: resetForm,
+      customOptions: resetCustomOptions,
+      optionDrafts: resetOptionDrafts,
+      editingOptionId: null,
+      optionEdit: { label: '', price: '', type: 'fixed', unit: 'sq inch' },
+      tagDraft: '',
+      moreOpen: resetMoreOpen,
+      images: imageDescriptors(resetImages),
+      sampleImages: imageDescriptors(resetSampleImages),
+      extraAttributes: resetAttributes,
+    }));
+
+    imagesRef.current.forEach((image) => {
+      if (image.file) URL.revokeObjectURL(image.url);
+    });
+    initialDraftSnapshotRef.current = cleanSnapshot;
+    initialImageDraftSnapshotRef.current = JSON.stringify({
+      images: imageDescriptors(resetImages),
+      sampleImages: imageDescriptors(resetSampleImages),
+    });
+    setForm(resetForm);
+    setCustomOptions(resetCustomOptions);
+    setOptionDrafts(resetOptionDrafts);
+    setEditingOptionId(null);
+    setOptionEdit({ label: '', price: '', type: 'fixed', unit: 'sq inch' });
+    setTagDraft('');
+    setExtraAttributes(resetAttributes);
+    setMoreOpen(resetMoreOpen);
+    setImages(resetImages);
+    setSampleImages(resetSampleImages);
+    setErrors({});
+    setOptionErrors({});
+    setAttrErrors({});
+    setDraftImageWarning('');
+
+    try {
+      await draftFilesSaveRef.current.catch((error) => {
+        console.error('Could not finish saving the product draft before discarding it:', error);
+      });
+      clearProductFormDraft(draftKey);
+      await clearProductFormDraftFiles(draftKey);
+      setHasUnsavedDraft(false);
+    } catch (error) {
+      console.error('Could not discard the saved product draft:', error);
+      setDraftStorageError('Could not remove the saved draft. Please try again.');
+    } finally {
+      setClearingDraft(false);
+    }
+  };
 
   useEffect(() => {
     if (!savedDraft) return undefined;
@@ -1561,7 +1626,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }
   };
 
-  /* ----- custom options: fixed price or rate per unit ----- */
+  /* ----- custom options: fixed price, per-unit pricing, or customer text ----- */
 
   const updateEdit = (key, value) => {
     const normalized = key === 'label' ? toTitleCase(value) : key === 'price' ? normalizeNumberInput(value) : value;
@@ -1577,6 +1642,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
     if (customOptions.some((item) => item.id !== skipId && item.label.trim().toLowerCase() === label.toLowerCase())) {
       return { label: 'Customization names must be unique.' };
     }
+    if (!['fixed', 'perUnit', 'text'].includes(type)) return { type: 'Choose a valid customization type.' };
     if (!Number.isFinite(price) || price < 0 || price > 1000000) {
       return { price: 'Enter a price from Rs 0 to Rs 1,000,000.' };
     }
@@ -1618,7 +1684,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
       id: optionId(),
       label: draft.label.trim(),
       price: Number(draft.price),
-      type: draft.type === 'perUnit' ? 'perUnit' : 'fixed',
+      type: draft.type,
       unit: draft.type === 'perUnit' ? draft.unit : '',
       chargeBeyondStandard: Boolean(draft.chargeBeyondStandard),
       standardWidth: Number(draft.standardWidth) || 0,
@@ -1663,7 +1729,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
           ...item,
           label: toTitleCase(optionEdit.label).trim(),
           price: Number(optionEdit.price),
-          type: optionEdit.type === 'perUnit' ? 'perUnit' : 'fixed',
+          type: optionEdit.type,
           unit: optionEdit.type === 'perUnit' ? optionEdit.unit : '',
           chargeBeyondStandard: Boolean(optionEdit.chargeBeyondStandard),
           standardWidth: Number(optionEdit.standardWidth) || 0,
@@ -1862,7 +1928,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
           id: o.id,
           label: o.label,
           price: Number(o.price) || 0,
-          type: o.type === 'perUnit' ? 'perUnit' : 'fixed',
+          type: o.type === 'text' ? 'text' : o.type === 'perUnit' ? 'perUnit' : 'fixed',
           unit: o.type === 'perUnit' ? o.unit : '',
           chargeBeyondStandard: Boolean(o.chargeBeyondStandard),
           standardWidth: Number(o.standardWidth) || 0,
@@ -2231,7 +2297,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
                           setOptionEdit({
                             label: option.label,
                             price: String(option.price),
-                            type: option.type === 'perUnit' ? 'perUnit' : 'fixed',
+                            type: option.type === 'text' ? 'text' : option.type === 'perUnit' ? 'perUnit' : 'fixed',
                             unit: option.unit || 'sq inch',
                             chargeBeyondStandard: Boolean(option.chargeBeyondStandard),
                             standardWidth: option.standardWidth ? String(option.standardWidth) : '',
@@ -2443,6 +2509,16 @@ export default function ProductForm({ open, product, categories = [], groups = [
             className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             See
+          </button>
+          <button
+            type="button"
+            onClick={discardSavedDraft}
+            disabled={clearingDraft}
+            aria-label="Clear saved changes"
+            title="Clear saved changes"
+            className="grid size-9 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-error/10 hover:text-error focus-visible:outline focus-visible:outline-2 focus-visible:outline-error disabled:cursor-wait disabled:opacity-50"
+          >
+            <X size={17} aria-hidden="true" />
           </button>
         </div>
       )}

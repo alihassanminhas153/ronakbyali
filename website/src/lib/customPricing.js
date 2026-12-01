@@ -1,8 +1,9 @@
 // src/lib/customPricing.js
 //
-// Pricing for customizations. An option is either:
-//   fixed    -> a flat price added per item                (price = Rs)
-//   perUnit  -> a rate charged for every unit measured     (price = Rs per `unit`)
+// Pricing for customizations:
+//   fixed    -> a flat price added per item
+//   perUnit  -> a rate charged for every unit measured
+//   text     -> customer-provided text, with an optional flat price
 // Area units ("sq inch", "sq cm", "sq ft") are measured as width x height, other units as one number.
 // Stored inside the products.customOptions JSON text, so no new column is needed for this part.
 
@@ -18,13 +19,15 @@ export const UNIT_PRESETS = [
   { value: 'gram', label: 'Gram' },
 ];
 
+export const MAX_CUSTOM_TEXT_LENGTH = 120;
+
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 export const isAreaUnit = (unit) => /^sq\s/i.test(String(unit || '').trim());
 export const lengthUnitOf = (unit) => String(unit || '').trim().replace(/^sq\s+/i, '');
 
 export function normalizeOption(raw, index = 0) {
-  const type = raw?.type === 'perUnit' ? 'perUnit' : 'fixed';
+  const type = ['perUnit', 'text'].includes(raw?.type) ? raw.type : 'fixed';
   const price = Number(raw?.price);
   const standardWidth = Number(raw?.standardWidth);
   const standardHeight = Number(raw?.standardHeight);
@@ -70,7 +73,9 @@ export function priceCustomSelection({ options, selectedIds, entries, quantity }
   let perItem = 0;
   options.filter((option) => selectedIds.includes(option.id)).forEach((option) => {
     const measure = option.type === 'perUnit' ? measureOf(option, entries?.[option.id]) : null;
+    const text = option.type === 'text' ? String(entries?.[option.id]?.text || '').trim() : '';
     if (option.type === 'perUnit' && !measure) missing.push(option.id);
+    if (option.type === 'text' && (!text || text.length > MAX_CUSTOM_TEXT_LENGTH)) missing.push(option.id);
     const standardMeasure = option.chargeBeyondStandard
       ? round2(option.standardWidth * option.standardHeight)
       : 0;
@@ -89,6 +94,7 @@ export function priceCustomSelection({ options, selectedIds, entries, quantity }
       standardMeasure,
       chargeableMeasure,
       entry: entries?.[option.id] || null,
+      text,
       each,
       total: round2(each * qty),
     });
@@ -100,6 +106,7 @@ const money = (v) => `Rs ${Number(v || 0).toLocaleString('en-PK')}`;
 
 // one readable line for the order note
 export function describeLine(line) {
+  if (line.type === 'text') return `${line.label}: "${line.text}" - ${money(line.each)} each`;
   if (line.type !== 'perUnit') return `${line.label}: + ${money(line.each)} each`;
   const entry = line.entry || {};
   const size = isAreaUnit(line.unit)

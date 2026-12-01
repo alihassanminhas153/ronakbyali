@@ -548,6 +548,9 @@ export default function OrderForm({ open, orderId, onClose }) {
                     <li key={selection.id} className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm text-muted">
                       <span className="min-w-0">{selection.label}</span>
                       <span className="shrink-0">{money(selection.price)}</span>
+                      {selection.type === 'text' && selection.text && (
+                        <span className="w-full break-words text-xs text-text">Text to customize: “{selection.text}”</span>
+                      )}
                       {selection.type === 'perUnit' && selection.entry && (
                         <span className="w-full text-xs text-muted">
                           {selection.entry.a}{selection.entry.b ? ` × ${selection.entry.b}` : ''} {selection.unit}

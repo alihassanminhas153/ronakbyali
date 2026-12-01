@@ -1,16 +1,13 @@
 // src/lib/generatePassword.js
 //
-// 10 characters: 4 taken from the customer's first name + 6 random ones.
-//   - always has an uppercase letter, a lowercase letter, a number and a special character
-//   - the name part is capitalised ("Ali" -> "Alix"); short or missing names are padded with random letters
-//   - uses crypto.getRandomValues (never Math.random)
-// Example: name "Ayesha Khan" -> "Ayes7k!Qm4"
+// Generate a 16-character password without including personal information.
+// It contains uppercase, lowercase, numeric and special characters.
 
 const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const LOWER = 'abcdefghijkmnopqrstuvwxyz';
 const DIGITS = '23456789';
 const SPECIAL = '!@#$%&*?';
-const ALNUM = UPPER + LOWER + DIGITS;
+const ALL = UPPER + LOWER + DIGITS + SPECIAL;
 
 // unbiased random index in [0, n)
 const randomIndex = (n) => {
@@ -30,19 +27,8 @@ const shuffle = (list) => {
   return a;
 };
 
-export function generatePassword(name = '') {
-  const first = String(name).trim().split(/\s+/)[0] || '';
-  const letters = first
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^A-Za-z]/g, '')
-    .slice(0, 4)
-    .toLowerCase();
-
-  const head = letters.split('');
-  while (head.length < 4) head.push(pick(LOWER));
-  head[0] = head[0].toUpperCase();
-
-  const tail = shuffle([pick(DIGITS), pick(SPECIAL), pick(LOWER), pick(ALNUM), pick(ALNUM), pick(ALNUM)]);
-  return head.join('') + tail.join('');
+export function generatePassword() {
+  const required = [pick(UPPER), pick(LOWER), pick(DIGITS), pick(SPECIAL)];
+  while (required.length < 16) required.push(pick(ALL));
+  return shuffle(required).join('');
 }
