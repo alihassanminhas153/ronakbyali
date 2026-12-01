@@ -38,3 +38,5 @@ async function run(mode, work) {
 export const savePending = (key, value) => run('readwrite', (store) => store.put({ ...value, savedAt: Date.now() }, key));
 export const loadPending = (key) => run('readonly', (store) => store.get(key)).then((value) => value || null);
 export const clearPending = (key) => run('readwrite', (store) => store.delete(key));
+
+// updated file pendingFIle to pendingFile
