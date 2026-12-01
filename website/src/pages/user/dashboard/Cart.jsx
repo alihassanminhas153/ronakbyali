@@ -40,6 +40,7 @@ import { getMainImageUrl } from '../../../store/slices/productsSlice';
 import productService from '../../../lib/appwrite/product';
 import { selectSalesList } from '../../../store/slices/saleSlice';
 import { getEffectivePricing } from '../../../lib/saleMath';
+import { isProductOutOfStock } from '../../../lib/productStock';
 import { PATHS } from '../../../router/path';
 
 import ConfirmDialog from '../../../ui/custom/modal/ConfirmDialog';
@@ -67,12 +68,13 @@ function useTimeAgo(date) {
 // Stock available to a cart line after accounting for the product's other options/designs.
 function stockOf(line, otherQuantity = 0) {
   const p = line.product;
-  const rawRemaining = p.remaining == null ? null : Number(p.remaining);
+  const isCustom = p.isCustom === true;
+  const rawRemaining = isCustom || p.remaining == null ? null : Number(p.remaining);
   const remaining = Number.isFinite(rawRemaining) ? rawRemaining : null;
-  const out = p.status === 'outOfStock' || (remaining != null && remaining <= 0);
+  const out = !isCustom && isProductOutOfStock(p);
   const other = Math.max(0, Number(otherQuantity) || 0);
   const available = remaining == null ? null : Math.max(0, remaining - other);
-  const over = !out && available != null && Number(line.quantity) > available;
+  const over = !isCustom && !out && available != null && Number(line.quantity) > available;
   return { remaining, available, other, out, over };
 }
 

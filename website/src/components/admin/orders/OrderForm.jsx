@@ -72,7 +72,6 @@ const customerWhatsAppUrl = (phone) => buildWhatsAppUrl(phone);
 
 // cancelled / returned change stock and the customer's totals, so they ask first
 const CONFIRM_STATUSES = ['cancelled', 'returned'];
-const CLOSED_STATUSES = ['cancelled', 'returned'];
 
 const FIELDS = ['customerName', 'customerPhone', 'customerEmail', 'city', 'address', 'paymentMethod', 'deliveryTime', 'estimatedDelivery'];
 
@@ -199,7 +198,6 @@ export default function OrderForm({ open, orderId, onClose }) {
   const currentStatus = normalizeStatus(order.status);
   const nextStatuses = nextStatusesFor(order.status);
   const statusChoices = STATUS_CHOICES.filter((c) => c.value === currentStatus || nextStatuses.includes(c.value));
-  const confirmationLocked = CLOSED_STATUSES.includes(currentStatus);
   const changed = FIELDS.filter((k) => allowed.includes(k) && form[k] !== base.current[k]);
   const lock = allowed.includes('customerName') ? '' : allowed.includes('address') ? 'Address only' : 'Read only';
   const items = parseOrderItems(order);
@@ -331,7 +329,7 @@ export default function OrderForm({ open, orderId, onClose }) {
               aria-live="polite"
               className={`min-w-0 flex-1 text-xs ${problem ? 'text-error' : warning ? 'text-warning' : flash ? 'text-success' : 'text-muted'}`}
             >
-              {problem || warning || flash || 'Each section has its own save button.'}
+              {problem || warning || flash}
             </p>
             <div className="flex shrink-0 items-center gap-2">
               <Btn onClick={() => setMessageOpen(true)}>Send message</Btn>
@@ -342,7 +340,7 @@ export default function OrderForm({ open, orderId, onClose }) {
       >
         {/* 1. status + payment (orders table) */}
         {order.isCustom && (
-          <Section title="Custom request" subtitle="Manage customer contact and the quote" appIcon="single_box" tone={6}>
+          <Section title="Custom request" appIcon="single_box" tone={6}>
             {customOrder ? (
               <>
                 <div className="sm:col-span-2">
@@ -384,7 +382,7 @@ export default function OrderForm({ open, orderId, onClose }) {
           </Section>
         )}
 
-        <Section title="Status and payment" subtitle="Delivery status and order confirmation are managed separately" appIcon="donut_chart" tone={1}>
+        <Section title="Status and payment" appIcon="donut_chart" tone={1}>
           {order.returnRequestStatus === 'requested' && (
             <div className="space-y-2 rounded-md border border-warning/30 bg-warning/5 p-3 sm:col-span-2">
               <p className="text-sm font-medium text-text">Customer requested a return{order.returnRequestedAt ? ` · ${fullDate(order.returnRequestedAt)}` : ''}</p>
@@ -407,9 +405,6 @@ export default function OrderForm({ open, orderId, onClose }) {
                     <Btn onClick={() => setNextStatus(currentStatus)}>Undo</Btn>
                   </div>
                 )}
-                <p className="mt-2 text-xs text-muted">
-                  A customer or staff member can cancel until the order is dispatched. Stock is deducted when dispatched and restored after an approved return. A delivered cash on delivery order is marked paid.
-                </p>
               </Field>
               <Field label="Order confirmation" className="min-w-0">
                 <AdminSearchSelect
@@ -429,11 +424,6 @@ export default function OrderForm({ open, orderId, onClose }) {
                   </div>
                 )}
                 {order.confirmedAt && order.isConfirmed && <p className="mt-2 text-xs text-muted">Confirmed {fullDate(order.confirmedAt)}</p>}
-                <p className="mt-2 text-xs text-muted">
-                  {confirmationLocked
-                    ? 'A cancelled or returned order cannot be confirmed.'
-                    : 'Orders start confirmed. Customers who cancel more than they buy start as not confirmed and confirm through the link in "Send message".'}
-                </p>
               </Field>
               <Field label="Payment" className="min-w-0">
                 <AdminSearchSelect className="min-w-0" aria-label="Payment status" value={nextPayment} onChange={setNextPayment} options={PAYMENT_CHOICES} size="md" />
@@ -451,11 +441,11 @@ export default function OrderForm({ open, orderId, onClose }) {
         </Section>
 
         {/* 2. tracking (tracking number in orders table, link + timeline in tracker table) */}
-        <Section title="Tracking" subtitle="This is what the customer sees" appIcon="truck" tone={2} delay={60}>
+        <Section title="Tracking" appIcon="truck" tone={2} delay={60}>
           <Field label="Courier tracking number" optional>
             <input value={trackingId} onChange={(e) => setTrackingId(e.target.value)} maxLength={100} placeholder="e.g. 3012345678" className={inputCls()} />
           </Field>
-          <Field label="Courier link" optional hint="TCS, Leopards…">
+          <Field label="Courier link" optional>
             <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="Paste the tracking link" className={inputCls()} />
           </Field>
           <div className="sm:col-span-2">
@@ -474,7 +464,6 @@ export default function OrderForm({ open, orderId, onClose }) {
               onChange={(event) => setDetailDraft(event.target.value)}
               maxLength={300}
               showCount
-              hint="This is appended to the tracking timeline and shown to the customer."
             />
             <Btn primary busy={busy === 'detail'} disabled={!detailDraft.trim()} onClick={postDetail}>Post customer update</Btn>
             {tracker?.updates?.[0]?.kind === 'detail' && (
@@ -488,7 +477,6 @@ export default function OrderForm({ open, orderId, onClose }) {
         {/* 3. customer + delivery (what is open depends on the status) */}
         <Section
           title="Customer and delivery"
-          subtitle={lock === 'Read only' ? 'This order is closed' : lock ? 'Shipped: only the address can change' : 'Open until the order ships'}
           appIcon="customers"
           tone={3}
           lockLabel={lock}
@@ -530,7 +518,7 @@ export default function OrderForm({ open, orderId, onClose }) {
         </Section>
 
         {/* 4. items (read only) */}
-        <Section title="Items and amounts" subtitle="Cannot be edited here" appIcon="single_box" tone={5} lockLabel="Read only" delay={180}>
+        <Section title="Items and amounts" appIcon="single_box" tone={5} lockLabel="Read only" delay={180}>
           <ul className="divide-y divide-border rounded-md border border-border bg-surface sm:col-span-2">
             {items.map((i) => {
               const image = getProductImageUrl(i.fileId);
@@ -557,7 +545,19 @@ export default function OrderForm({ open, orderId, onClose }) {
               {customOrderService.parseSelections(order).length > 0 && (
                 <ul className="space-y-1">
                   {customOrderService.parseSelections(order).map((selection) => (
-                    <li key={selection.id} className="flex justify-between gap-3 text-sm text-muted"><span>{selection.label}</span><span>{money(selection.price)}</span></li>
+                    <li key={selection.id} className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm text-muted">
+                      <span className="min-w-0">{selection.label}</span>
+                      <span className="shrink-0">{money(selection.price)}</span>
+                      {selection.type === 'perUnit' && selection.entry && (
+                        <span className="w-full text-xs text-muted">
+                          {selection.entry.a}{selection.entry.b ? ` × ${selection.entry.b}` : ''} {selection.unit}
+                          {selection.standardMeasure > 0
+                            ? ` · ${selection.chargeableMeasure} charged above ${selection.standardMeasure} included`
+                            : ''}
+                          {selection.quantity > 1 ? ` · quantity ${selection.quantity}` : ''}
+                        </span>
+                      )}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -568,7 +568,6 @@ export default function OrderForm({ open, orderId, onClose }) {
                   ))}
                 </div>
               )}
-              <p className="text-sm text-muted">The team will contact the customer to confirm the details.</p>
             </div>
           )}
           <dl className="space-y-1.5 sm:col-span-2">
@@ -585,7 +584,7 @@ export default function OrderForm({ open, orderId, onClose }) {
         </Section>
 
         {/* 5. internal notes */}
-        <Section title="Admin notes" subtitle="Only staff can see these" appIcon="disclaimer" tone={8} delay={240}>
+        <Section title="Admin notes" appIcon="disclaimer" tone={8} delay={240}>
           <div className="space-y-3 sm:col-span-2">
             <textarea
               value={adminNotes}

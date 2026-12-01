@@ -88,6 +88,9 @@ export function validate(f) {
   ['totalAvailable', 'sold', 'order'].forEach((k) => {
     if (f[k] !== '' && (!Number.isInteger(Number(f[k])) || Number(f[k]) < 0)) e[k] = 'Whole number, 0 or more.';
   });
+  if (/^\d+$/.test(String(f.deliveryTime || '')) && (Number(f.deliveryTime) < 1 || Number(f.deliveryTime) > 365)) {
+    e.deliveryTime = 'Enter a number of days from 1 to 365.';
+  }
   if (Number(f.sold) > Number(f.totalAvailable)) e.sold = 'Sold cannot be more than the total.';
   return e;
 }
@@ -115,7 +118,9 @@ export function toPayload(f) {
     priceCOD: numOrNull(f.priceCOD),
 
     deliveryCharges: numOrNull(f.deliveryCharges) ?? 0,
-    deliveryTime: textOrNull(f.deliveryTime),
+    deliveryTime: /^\d+$/.test(String(f.deliveryTime || ''))
+      ? String(f.deliveryTime)
+      : textOrNull(f.deliveryTime),
     deliveryFrom: textOrNull(f.deliveryFrom),
 
     totalAvailable: numOrNull(f.totalAvailable) ?? 0,

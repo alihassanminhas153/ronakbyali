@@ -16,6 +16,7 @@ import { toTitleCase } from '../../../lib/textCase';
 import { autoPrice, slugify, toForm, toPayload, validate } from './productSchema';
 import { resolveImageIds } from '../../../lib/productImages';
 import { isImageFile } from '../../../lib/imageOptimizer';
+import { isAreaUnit, UNIT_PRESETS, parseCustomOptions } from '../../../lib/customPricing';
 import {
   clearProductFormDraft,
   clearProductFormDraftFiles,
@@ -35,18 +36,61 @@ const optionDraft = () => ({
   id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   label: '',
   price: '',
+  type: 'fixed',
+  unit: 'sq inch',
+  chargeBeyondStandard: false,
+  standardWidth: '',
+  standardHeight: '',
 });
 const optionId = () => globalThis.crypto?.randomUUID?.() || `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const rs = (n) => `Rs ${(Number(n) || 0).toLocaleString('en-PK')}`;
 
 /* ---------- optional extra details (size, color, ...) ---------- */
 
-// The name is picked from this list (or typed after choosing "Other"); the value is always typed by the admin.
+// The name is picked from this list (or typed after choosing "Other"). Values can be tapped from the
+// suggestions of that name (Size -> Small (S), Medium (M) ...) or typed by the admin.
 const ATTRIBUTE_PRESETS = ['Size', 'Color', 'Material', 'Fabric', 'Style', 'Fit', 'Pattern', 'Length', 'Season', 'Occasion'];
 const ATTR_CUSTOM = '__custom__';
+const ATTRIBUTE_NAME_OPTIONS = [
+  { value: '', label: 'Choose a name…' },
+  ...ATTRIBUTE_PRESETS.map((name) => ({ value: name, label: name })),
+  { value: ATTR_CUSTOM, label: 'Other (type my own)…' },
+];
 const ATTR_MAX = 10;
-const attrRow = () => ({ id: optionId(), preset: '', customName: '', value: '' });
+const MATERIALS = ['Cotton', 'Lawn', 'Denim', 'Silk', 'Linen', 'Wool', 'Chiffon', 'Velvet', 'Leather'];
+const ATTRIBUTE_SUGGESTIONS = {
+  size: ['Extra Small (XS)', 'Small (S)', 'Medium (M)', 'Large (L)', 'Extra Large (XL)', 'Double Extra Large (XXL)', 'Free Size'],
+  color: ['Black', 'White', 'Red', 'Blue', 'Green', 'Yellow', 'Pink', 'Purple', 'Orange', 'Brown', 'Grey', 'Beige', 'Navy', 'Maroon', 'Teal', 'Gold', 'Silver'],
+  material: MATERIALS,
+  fabric: MATERIALS,
+  style: ['Casual', 'Formal', 'Traditional', 'Modern', 'Party Wear'],
+  fit: ['Slim Fit', 'Regular Fit', 'Loose Fit', 'Oversized'],
+  pattern: ['Plain', 'Printed', 'Embroidered', 'Striped', 'Checked', 'Floral'],
+  length: ['Short', 'Knee Length', 'Midi', 'Long', 'Full Length'],
+  season: ['Summer', 'Winter', 'Spring', 'All Season'],
+  occasion: ['Daily Wear', 'Wedding', 'Eid', 'Party', 'Office'],
+};
+const PRICING_TYPE_OPTIONS = [
+  { value: 'fixed', label: 'Fixed price' },
+  { value: 'perUnit', label: 'Price per unit' },
+];
+const suggestionsFor = (name) => {
+  const key = String(name || '').trim().toLowerCase();
+  return ATTRIBUTE_SUGGESTIONS[key] || (/^colou?rs?$/.test(key) ? ATTRIBUTE_SUGGESTIONS.color : []);
+};
+const cssColor = (value) => typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', String(value || ''));
+const sameValue = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+const cleanValue = (v) => String(v || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+const attrRow = () => ({ id: optionId(), preset: '', customName: '', values: [], draft: '' });
 const attrName = (row) => String(row.preset === ATTR_CUSTOM ? row.customName : row.preset).trim();
+// chosen values plus whatever is still typed in the value box
+const attrValues = (row) => {
+  const out = [];
+  [...row.values, ...String(row.draft || '').split(',')].map(cleanValue).filter(Boolean).forEach((v) => {
+    if (!out.some((x) => sameValue(x, v))) out.push(v);
+  });
+  return out;
+};
 const parseAttributes = (raw) => {
   let list = raw;
   if (typeof raw === 'string') {
@@ -58,15 +102,13 @@ const parseAttributes = (raw) => {
     .map((item) => {
       const name = String(item.name).trim();
       const preset = ATTRIBUTE_PRESETS.find((p) => p.toLowerCase() === name.toLowerCase());
-      return { id: optionId(), preset: preset || ATTR_CUSTOM, customName: preset ? '' : name, value: String(item.value).trim() };
+      const values = String(item.value).split(',').map(cleanValue).filter(Boolean);
+      return { id: optionId(), preset: preset || ATTR_CUSTOM, customName: preset ? '' : name, values, draft: '' };
     });
 };
-// Saved as JSON text in the optional `extraAttributes` column: [{ "name": "Size", "value": "S, M, L" }]
-const normalizeAttributeValue = (value) => String(value || '').trim().replace(/\s*,\s*/g, ', ').replace(/,\s*$/, '');
+// Saved as JSON text in the optional `extraAttributes` column: [{ "name": "Size", "value": "Small (S), Medium (M)" }]
 const serializeAttributes = (rows) => JSON.stringify(
-  rows
-    .map((row) => ({ name: attrName(row), value: normalizeAttributeValue(row.value) }))
-    .filter((row) => row.name && row.value)
+  rows.map((row) => ({ name: attrName(row), value: attrValues(row).join(', ') })).filter((row) => row.name && row.value)
 );
 // Rows with nothing chosen and nothing typed are ignored; half-filled rows are errors.
 const validateAttributes = (rows) => {
@@ -74,20 +116,27 @@ const validateAttributes = (rows) => {
   const seen = new Set();
   rows.forEach((row) => {
     const name = attrName(row);
-    const value = row.value.trim();
-    if (!row.preset && !value) return;
+    const values = attrValues(row);
+    if (!row.preset && !values.length) return;
     const found = {};
     if (!name) found.name = row.preset === ATTR_CUSTOM ? 'Type a name.' : 'Choose a name.';
     else if (name.length > 40) found.name = 'Use 40 characters or fewer.';
     else if (seen.has(name.toLowerCase())) found.name = 'This name is already used.';
-    if (!value) found.value = 'Enter the value, e.g. S, M, L.';
-    else if (value.length > 200) found.value = 'Use 200 characters or fewer.';
+    if (!values.length) found.value = 'Choose or type at least one value.';
+    else if (values.join(', ').length > 400) found.value = 'Too many values. Remove some.';
     if (name) seen.add(name.toLowerCase());
     if (Object.keys(found).length) errors[row.id] = found;
   });
   const count = Object.keys(errors).length;
   return { errors, message: count ? `Complete the ${count === 1 ? 'highlighted extra detail' : 'highlighted extra details'} or remove ${count === 1 ? 'it' : 'them'}.` : '' };
 };
+const optionsFromProduct = (product) => {
+  const parsed = parseCustomOptions(product?.customOptions);
+  return parsed.length ? parsed.map((o) => ({ ...o, label: toTitleCase(o.label) })) : initialForm(product).customOptions;
+};
+const optionPriceText = (o) => (o.type === 'perUnit'
+  ? `Rs ${Number(o.price).toLocaleString('en-PK')} per ${o.unit}`
+  : `+ Rs ${Number(o.price).toLocaleString('en-PK')}`);
 
 // Number fields that start at 0 are left EMPTY so "0" shows as a placeholder
 // (an empty box is saved as 0 by toPayload / validate).
@@ -205,7 +254,7 @@ function Field({ label, hint, error, optional, children, className = '', as: Tag
       data-field-error={error ? '' : undefined}
       tabIndex={error ? -1 : undefined}
     >
-      <span className={`mb-1.5 flex items-baseline justify-between gap-2 text-xs font-medium ${error ? 'text-error' : 'text-text'}`}>
+      <span className={`mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2 text-xs font-medium ${error ? 'text-error' : 'text-text'}`}>
         <span>{label}{optional && <span className="ml-1 font-normal text-muted">(optional)</span>}</span>
         {hint && <span className="font-normal text-muted">{hint}</span>}
       </span>
@@ -217,14 +266,12 @@ function Field({ label, hint, error, optional, children, className = '', as: Tag
   );
 }
 
-function Section({ title, subtitle, children, delay = 0, className = '' }) {
+function Section({ title, children, delay = 0, className = '' }) {
+  // relative + z-index: a section holding an open dropdown must sit above the sections below it
   return (
-    <section style={{ animationDelay: `${delay}ms` }} className={`animate-rise rounded-xl border border-border bg-surface p-4 sm:p-5 ${className}`}>
-      <div>
-        <h3 className="text-sm font-semibold text-text">{title}</h3>
-        {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
-      </div>
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">{children}</div>
+    <section style={{ animationDelay: `${delay}ms` }} className={`animate-rise relative z-0 min-w-0 rounded-xl border border-border bg-surface p-4 focus-within:z-30 has-[[aria-expanded='true']]:z-30 sm:p-5 ${className}`}>
+      <h3 className="text-sm font-semibold text-text">{title}</h3>
+      <div className="mt-4 grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">{children}</div>
     </section>
   );
 }
@@ -238,7 +285,7 @@ function Switch({ checked, onChange, label, hint }) {
       onClick={() => onChange(!checked)}
       className="flex w-full items-center justify-between gap-3 rounded-md border border-border bg-bg px-3 py-2 text-left transition-colors hover:border-accent/50"
     >
-      <span>
+      <span className="min-w-0">
         <span className="block text-sm font-medium text-text">{label}</span>
         {hint && <span className="block text-xs text-muted">{hint}</span>}
       </span>
@@ -537,105 +584,86 @@ function Thumb({ id, url, className }) {
 
 /* ---------- extra details: name picked from a list, value typed ---------- */
 
-function AttributesField({ rows, onChange, errors, onClearError, onEnter, listError }) {
+function AttributesField({ rows, onChange, errors, onClearError, listError }) {
   const usedNames = rows.map((row) => attrName(row).toLowerCase()).filter(Boolean);
   const update = (id, patch) => {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
     onClearError(id);
   };
+  const toggle = (row, value) => {
+    const has = row.values.some((v) => sameValue(v, value));
+    update(row.id, { values: has ? row.values.filter((v) => !sameValue(v, value)) : [...row.values, value] });
+  };
+  const commit = (row) => {
+    const parts = String(row.draft || '').split(',').map(cleanValue).filter(Boolean);
+    if (!parts.length) return;
+    const next = [...row.values];
+    parts.forEach((p) => { if (!next.some((v) => sameValue(v, p))) next.push(p); });
+    update(row.id, { values: next, draft: '' });
+  };
   return (
     <div className="min-w-0 space-y-3">
-      {rows.length === 0 && (
-        <p className="text-xs text-muted">
-          Nothing added. Add a size, color or any other detail you want highlighted on the product page.
-        </p>
-      )}
       {rows.map((row) => {
         const err = errors[row.id] || {};
         const hasError = Boolean(err.name || err.value);
-        const options = [
-          ...ATTRIBUTE_PRESETS
-            .filter((name) => !usedNames.includes(name.toLowerCase()) || attrName(row).toLowerCase() === name.toLowerCase())
-            .map((name) => ({ value: name, label: name })),
-          { value: ATTR_CUSTOM, label: 'Other (type my own)…' },
-        ];
+        const name = attrName(row);
+        const nameOptions = ATTRIBUTE_NAME_OPTIONS.filter((option) => (
+          !ATTRIBUTE_PRESETS.includes(option.value)
+          || !usedNames.includes(option.value.toLowerCase())
+          || name.toLowerCase() === option.value.toLowerCase()
+        ));
+        const suggestions = suggestionsFor(name);
+        const extra = row.values.filter((v) => !suggestions.some((s) => sameValue(s, v)));
+        const colorRow = /^colou?rs?$/i.test(name);
+        const chip = (label, on, onClick, key = label) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={on}
+            onClick={onClick}
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+              on ? 'border-accent bg-accent text-on-accent' : 'border-border bg-surface text-text hover:border-accent/60'
+            }`}
+          >
+            {colorRow && cssColor(label) && <span aria-hidden="true" className="size-3 shrink-0 rounded-full border border-black/20" style={{ backgroundColor: label }} />}
+            {on && <Check size={12} aria-hidden="true" className="shrink-0" />}
+            <span className="truncate">{label}</span>
+          </button>
+        );
         return (
           <div
             key={row.id}
-            className={`animate-rise grid min-w-0 grid-cols-1 items-start gap-2 rounded-md p-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto] ${
-              hasError ? 'border border-error/60 bg-error/5' : 'border border-border bg-bg'
-            }`}
+            data-field-error={hasError ? '' : undefined}
+            tabIndex={hasError ? -1 : undefined}
+            className={`animate-rise min-w-0 space-y-3 rounded-md p-3 ${hasError ? 'border border-error/60 bg-error/5' : 'border border-border bg-bg'}`}
           >
-            <div
-              data-field-error={err.name ? '' : undefined}
-              tabIndex={err.name ? -1 : undefined}
-              className="min-w-0 space-y-2"
-            >
-              <SelectInput
-                aria-label="Detail name"
-                value={row.preset}
-                options={options}
-                onChange={(preset) => update(row.id, { preset })}
-                placeholder="Choose a name…"
-                searchable
-                size="sm"
-                error={err.name}
-                className="min-w-0"
-              />
-              {row.preset === ATTR_CUSTOM && (
-                <input
-                  aria-label="Custom detail name"
-                  value={row.customName}
-                  maxLength={40}
-                  onChange={(e) => update(row.id, { customName: toTitleCase(e.target.value) })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      onEnter(row.id);
-                    }
-                  }}
-                  placeholder="e.g. Neckline"
-                  className={`${inputCls(err.name)} h-10`}
+            <div className="flex min-w-0 items-start gap-2">
+              <div className="min-w-0 flex-1 space-y-2">
+                <SelectInput
+                  aria-label="Detail name"
+                  value={row.preset}
+                  onChange={(preset) => update(row.id, { preset })}
+                  options={nameOptions}
+                  placeholder="Choose a name…"
+                  error={row.preset === ATTR_CUSTOM ? '' : err.name}
+                  size="sm"
+                  className="min-w-0"
                 />
-              )}
-              {err.name && <p className="text-xs font-medium text-error">{err.name}</p>}
-            </div>
-            <div
-              data-field-error={err.value ? '' : undefined}
-              tabIndex={err.value ? -1 : undefined}
-              className="min-w-0"
-            >
-              <input
-                aria-label="Detail value"
-                aria-invalid={Boolean(err.value) || undefined}
-                value={row.value}
-                maxLength={200}
-                onChange={(e) => update(row.id, { value: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    onEnter(row.id);
-                  }
-                }}
-                placeholder="e.g. S, M, L, XL"
-                className={`${inputCls(err.value)} h-10`}
-              />
-              {err.value ? (
-                <p className="mt-1 text-xs font-medium text-error">{err.value}</p>
-              ) : (
-                <p className="mt-1 text-xs text-muted">Separate several values with commas.</p>
-              )}
-            </div>
-            <div className="flex items-center gap-2 sm:flex-col sm:items-stretch">
-              <button
-                type="button"
-                onClick={() => onEnter(row.id)}
-                aria-label={`Enter ${attrName(row) || 'detail'}`}
-                className="flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-accent/40 px-3 text-sm font-medium text-accent transition-colors hover:bg-accent-soft"
-              >
-                <Check size={15} aria-hidden="true" />
-                <span>Enter it</span>
-              </button>
+                {row.preset === ATTR_CUSTOM && (
+                  <>
+                    <input
+                      aria-label="Custom detail name"
+                      value={row.customName}
+                      maxLength={40}
+                      onChange={(e) => update(row.id, { customName: toTitleCase(e.target.value) })}
+                      placeholder="e.g. Neckline"
+                      aria-invalid={Boolean(err.name) || undefined}
+                      className={`${inputCls(err.name)} h-10 min-w-0`}
+                    />
+                    {err.name && <p className="text-xs font-medium text-error">{err.name}</p>}
+                  </>
+                )}
+              </div>
               <button
                 type="button"
                 aria-label="Remove this detail"
@@ -645,18 +673,165 @@ function AttributesField({ rows, onChange, errors, onClearError, onEnter, listEr
                 <X size={15} aria-hidden="true" />
               </button>
             </div>
+
+            {(suggestions.length > 0 || extra.length > 0) && (
+              <div className="flex min-w-0 flex-wrap gap-1.5">
+                {suggestions.map((s) => chip(s, row.values.some((v) => sameValue(v, s)), () => toggle(row, s)))}
+                {extra.map((v) => chip(v, true, () => toggle(row, v), `x-${v}`))}
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <div className="flex min-w-0 gap-2">
+                <input
+                  aria-label="Add a value"
+                  aria-invalid={Boolean(err.value) || undefined}
+                  value={row.draft}
+                  maxLength={60}
+                  onChange={(e) => update(row.id, { draft: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commit(row); } }}
+                  placeholder="Type a value and press Add"
+                  className={`${inputCls(err.value)} h-10 min-w-0 flex-1`}
+                />
+                <button
+                  type="button"
+                  onClick={() => commit(row)}
+                  className="h-10 shrink-0 rounded-md border border-border px-3 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent"
+                >
+                  Add
+                </button>
+              </div>
+              {err.value && <p className="mt-1 text-xs font-medium text-error">{err.value}</p>}
+            </div>
           </div>
         );
       })}
       <button
         type="button"
-        onClick={() => { onChange([...rows, attrRow()]); onClearError(null); }}
+        onClick={() => onChange([...rows, attrRow()])}
         disabled={rows.length >= ATTR_MAX}
         className="w-full rounded-md border border-dashed border-border px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
       >
         {rows.length ? 'Add another detail' : 'Add a detail'}
       </button>
       {listError && <p role="alert" className="text-xs font-medium text-error">{listError}</p>}
+    </div>
+  );
+}
+
+/* ---------- one customization: fixed price, or a rate per unit (e.g. Rs 10 per square inch) ---------- */
+
+function OptionFields({ value, errors, onChange }) {
+  const perUnit = value.type === 'perUnit';
+  const area = perUnit && isAreaUnit(value.unit);
+  const units = UNIT_PRESETS.some((u) => u.value === value.unit) || !value.unit
+    ? UNIT_PRESETS
+    : [...UNIT_PRESETS, { value: value.unit, label: value.unit }];
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-6">
+      <div className="min-w-0 sm:col-span-6">
+        <input
+          aria-label="Customization name"
+          value={value.label}
+          maxLength={60}
+          onChange={(e) => onChange('label', e.target.value)}
+          placeholder="e.g. Embroidery, Banner size"
+          aria-invalid={Boolean(errors.label) || undefined}
+          className={`${inputCls(errors.label)} h-10 min-w-0`}
+        />
+        {errors.label && <p className="mt-1 text-xs font-medium text-error">{errors.label}</p>}
+      </div>
+      <div className="min-w-0 sm:col-span-2">
+        <SelectInput
+          aria-label="Pricing type"
+          value={value.type}
+          onChange={(type) => {
+            onChange('type', type);
+            if (type !== 'perUnit') onChange('chargeBeyondStandard', false);
+          }}
+          options={PRICING_TYPE_OPTIONS}
+          size="sm"
+          className="min-w-0"
+        />
+      </div>
+      <div className={`min-w-0 ${perUnit ? 'sm:col-span-2' : 'sm:col-span-4'}`}>
+        <input
+          aria-label={perUnit ? 'Rate in rupees per unit' : 'Customization price in rupees'}
+          value={value.price}
+          onChange={(e) => onChange('price', e.target.value)}
+          type="number"
+          min="0"
+          max="1000000"
+          step="any"
+          inputMode="decimal"
+          placeholder={perUnit ? 'Rs per unit' : 'PKR'}
+          aria-invalid={Boolean(errors.price) || undefined}
+          className={`${inputCls(errors.price)} h-10 min-w-0`}
+        />
+        {errors.price && <p className="mt-1 text-xs font-medium text-error">{errors.price}</p>}
+      </div>
+      {perUnit && (
+        <div className="min-w-0 sm:col-span-2">
+          <SelectInput
+            aria-label="Unit"
+            value={value.unit}
+            onChange={(unit) => {
+              onChange('unit', unit);
+              if (!isAreaUnit(unit)) onChange('chargeBeyondStandard', false);
+            }}
+            options={units}
+            error={errors.unit}
+            size="sm"
+            className="min-w-0"
+          />
+        </div>
+      )}
+      {area && (
+        <div className="min-w-0 space-y-2 sm:col-span-6">
+          <label className="flex items-center gap-2 text-sm text-text">
+            <input
+              type="checkbox"
+              checked={Boolean(value.chargeBeyondStandard)}
+              onChange={(e) => onChange('chargeBeyondStandard', e.target.checked)}
+              className="size-4 shrink-0 accent-accent"
+            />
+            Charge only for area above the included standard size
+          </label>
+          {value.chargeBeyondStandard && (
+            <div className="grid min-w-0 grid-cols-2 gap-2">
+              <label className="min-w-0 text-xs font-medium text-muted">
+                Standard width ({value.unit.replace(/^sq\s+/i, '')})
+                <input
+                  type="number"
+                  min="0.01"
+                  max="100000"
+                  step="any"
+                  value={value.standardWidth ?? ''}
+                  onChange={(e) => onChange('standardWidth', normalizeNumberInput(e.target.value))}
+                  aria-invalid={Boolean(errors.standardWidth) || undefined}
+                  className={`${inputCls(errors.standardWidth)} mt-1 h-10`}
+                />
+                {errors.standardWidth && <span className="mt-1 block text-error">{errors.standardWidth}</span>}
+              </label>
+              <label className="min-w-0 text-xs font-medium text-muted">
+                Standard height ({value.unit.replace(/^sq\s+/i, '')})
+                <input
+                  type="number"
+                  min="0.01"
+                  max="100000"
+                  step="any"
+                  value={value.standardHeight ?? ''}
+                  onChange={(e) => onChange('standardHeight', normalizeNumberInput(e.target.value))}
+                  aria-invalid={Boolean(errors.standardHeight) || undefined}
+                  className={`${inputCls(errors.standardHeight)} mt-1 h-10`}
+                />
+                {errors.standardHeight && <span className="mt-1 block text-error">{errors.standardHeight}</span>}
+              </label>
+              <p className="text-xs text-muted sm:col-span-2">Smaller sizes keep the base price; only the extra area is charged at the rate above.</p>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -997,7 +1172,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
 
   const [form, setForm] = useState(() => formFromDraft(product, savedDraft));
   const [customOptions, setCustomOptions] = useState(() =>
-    Array.isArray(savedDraft?.customOptions) ? savedDraft.customOptions : initialForm(product).customOptions
+    Array.isArray(savedDraft?.customOptions) ? savedDraft.customOptions : optionsFromProduct(product)
   );
   const [optionDrafts, setOptionDrafts] = useState(() =>
     Array.isArray(savedDraft?.optionDrafts) ? savedDraft.optionDrafts : [optionDraft()]
@@ -1005,7 +1180,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const [optionErrors, setOptionErrors] = useState({});
   const [optionListError, setOptionListError] = useState('');
   const [editingOptionId, setEditingOptionId] = useState(savedDraft?.editingOptionId || null);
-  const [optionEdit, setOptionEdit] = useState(() => savedDraft?.optionEdit || { label: '', price: '' });
+  const [optionEdit, setOptionEdit] = useState(() => savedDraft?.optionEdit || { label: '', price: '', type: 'fixed', unit: 'sq inch' });
   const [tagDraft, setTagDraft] = useState(savedDraft?.tagDraft || '');
   const [extraAttributes, setExtraAttributes] = useState(() => (
     Array.isArray(savedDraft?.extraAttributes) ? savedDraft.extraAttributes : parseAttributes(product?.extraAttributes)
@@ -1268,27 +1443,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
   const on = (key) => (e) => set(key)(e.target.value);
   const blockWheel = (e) => e.currentTarget.blur(); // scrolling over a number box must not change it
 
-  const enterAttribute = (id) => {
-    const row = extraAttributes.find((item) => item.id === id);
-    if (!row) return;
-    const checked = validateAttributes(extraAttributes);
-    const rowErrors = checked.errors[id] || (
-      !attrName(row) && !row.value.trim()
-        ? { name: 'Choose a name.', value: 'Enter the value, e.g. S, M, L.' }
-        : null
-    );
-    setAttrErrors(rowErrors ? { ...checked.errors, [id]: rowErrors } : checked.errors);
-    if (rowErrors) return;
-
-    const value = normalizeAttributeValue(row.value);
-    setExtraAttributes((current) => {
-      const next = current.map((item) => (item.id === id ? { ...item, value } : item));
-      const hasEmptyRow = next.some((item) => item.id !== id && !attrName(item) && !item.value.trim());
-      return next.length < ATTR_MAX && !hasEmptyRow ? [...next, attrRow()] : next;
-    });
-    setErrors((current) => ({ ...current, extraAttributes: undefined }));
-  };
-
   const computedPrice = useMemo(() => autoPrice(form), [form]);
   const saleOptions = allSaleOptions.filter((option) => {
     const sale = sales.find((item) => item.$id === option.value);
@@ -1377,7 +1531,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
         priceAdvance: text(p.priceAdvance),
         priceCOD: text(p.priceCOD),
         deliveryCharges: zeroBlank(p.deliveryCharges),
-        deliveryTime: toTitleCase(text(p.deliveryTime)),
+        deliveryTime: text(p.deliveryTime),
         deliveryFrom: toTitleCase(text(p.deliveryFrom)),
         totalAvailable: zeroBlank(p.totalAvailable),
         sold: '', // a new product has sold nothing yet
@@ -1407,9 +1561,15 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }
   };
 
-  /* ----- custom options (unchanged behaviour) ----- */
+  /* ----- custom options: fixed price or rate per unit ----- */
 
-  const validateOption = (labelValue, priceValue, skipId = null) => {
+  const updateEdit = (key, value) => {
+    const normalized = key === 'label' ? toTitleCase(value) : key === 'price' ? normalizeNumberInput(value) : value;
+    setOptionEdit((current) => ({ ...current, [key]: normalized }));
+    setOptionErrors((current) => ({ ...current, [editingOptionId]: undefined }));
+  };
+
+  const validateOption = (labelValue, priceValue, skipId = null, type = 'fixed', unit = '', sizePricing = {}) => {
     const label = String(labelValue || '').trim();
     const price = priceValue === '' ? Number.NaN : Number(priceValue);
     if (!label) return { label: 'Enter a customization name.' };
@@ -1419,6 +1579,15 @@ export default function ProductForm({ open, product, categories = [], groups = [
     }
     if (!Number.isFinite(price) || price < 0 || price > 1000000) {
       return { price: 'Enter a price from Rs 0 to Rs 1,000,000.' };
+    }
+    if (type === 'perUnit') {
+      if (price <= 0) return { price: 'Enter the rate per unit.' };
+      if (!String(unit || '').trim()) return { unit: 'Choose a unit.' };
+    }
+    if (sizePricing.chargeBeyondStandard) {
+      if (!isAreaUnit(unit)) return { unit: 'Standard-size pricing requires an area unit.' };
+      if (!(Number(sizePricing.standardWidth) > 0) || Number(sizePricing.standardWidth) > 100000) return { standardWidth: 'Enter a standard width from 0 to 100,000.' };
+      if (!(Number(sizePricing.standardHeight) > 0) || Number(sizePricing.standardHeight) > 100000) return { standardHeight: 'Enter a standard height from 0 to 100,000.' };
     }
     return {};
   };
@@ -1440,7 +1609,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
       setOptionListError('You can add up to 20 customizations.');
       return;
     }
-    const found = validateOption(draft.label, draft.price);
+    const found = validateOption(draft.label, draft.price, null, draft.type, draft.unit, draft);
     if (Object.keys(found).length) {
       setOptionErrors((current) => ({ ...current, [draft.id]: found }));
       return;
@@ -1449,6 +1618,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
       id: optionId(),
       label: draft.label.trim(),
       price: Number(draft.price),
+      type: draft.type === 'perUnit' ? 'perUnit' : 'fixed',
+      unit: draft.type === 'perUnit' ? draft.unit : '',
+      chargeBeyondStandard: Boolean(draft.chargeBeyondStandard),
+      standardWidth: Number(draft.standardWidth) || 0,
+      standardHeight: Number(draft.standardHeight) || 0,
     }]);
     setOptionDrafts((rows) => rows.filter((row) => row.id !== draft.id));
     setOptionErrors((current) => ({ ...current, [draft.id]: undefined }));
@@ -1479,13 +1653,22 @@ export default function ProductForm({ open, product, categories = [], groups = [
 
   const saveOptionEdit = (event) => {
     event.preventDefault();
-    const found = validateOption(optionEdit.label, optionEdit.price, editingOptionId);
+    const found = validateOption(optionEdit.label, optionEdit.price, editingOptionId, optionEdit.type, optionEdit.unit, optionEdit);
     if (Object.keys(found).length) {
       setOptionErrors((current) => ({ ...current, [editingOptionId]: found }));
       return;
     }
     setCustomOptions((items) => items.map((item) => item.id === editingOptionId
-      ? { ...item, label: toTitleCase(optionEdit.label).trim(), price: Number(optionEdit.price) }
+      ? {
+          ...item,
+          label: toTitleCase(optionEdit.label).trim(),
+          price: Number(optionEdit.price),
+          type: optionEdit.type === 'perUnit' ? 'perUnit' : 'fixed',
+          unit: optionEdit.type === 'perUnit' ? optionEdit.unit : '',
+          chargeBeyondStandard: Boolean(optionEdit.chargeBeyondStandard),
+          standardWidth: Number(optionEdit.standardWidth) || 0,
+          standardHeight: Number(optionEdit.standardHeight) || 0,
+        }
       : item));
     setEditingOptionId(null);
     setOptionErrors((current) => ({ ...current, [editingOptionId]: undefined }));
@@ -1564,7 +1747,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
     if (customMode && (customOptions.length === 0 || partialOptions)) {
       setOptionErrors((current) => ({
         ...current,
-        ...Object.fromEntries(optionDrafts.map((draft) => [draft.id, validateOption(draft.label, draft.price)])),
+        ...Object.fromEntries(optionDrafts.map((draft) => [draft.id, validateOption(draft.label, draft.price, null, draft.type, draft.unit, draft)])),
       }));
     }
     if (customMode) {
@@ -1673,6 +1856,19 @@ export default function ProductForm({ open, product, categories = [], groups = [
       progress.begin('saving', editing ? 'Saving changes' : 'Creating product');
       const data = productService.prepareProductData(payload);
       data.extraAttributes = serializeAttributes(extraAttributes); // optional; '[]' when empty
+      if (customMode) {
+        // written explicitly so the pricing type and unit are never dropped
+        data.customOptions = JSON.stringify(customOptions.map((o) => ({
+          id: o.id,
+          label: o.label,
+          price: Number(o.price) || 0,
+          type: o.type === 'perUnit' ? 'perUnit' : 'fixed',
+          unit: o.type === 'perUnit' ? o.unit : '',
+          chargeBeyondStandard: Boolean(o.chargeBeyondStandard),
+          standardWidth: Number(o.standardWidth) || 0,
+          standardHeight: Number(o.standardHeight) || 0,
+        })));
+      }
       if (editing) await dispatch(updateProduct([product.$id, data])).unwrap();
       else await dispatch(addProduct([data])).unwrap();
 
@@ -1813,7 +2009,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
             </button>
           )}
 
-          <Section title="Basics" subtitle="What the shopper sees first." delay={0}>
+          <Section title="Basics" delay={0}>
             <Field label="Name" error={errors.name} className="sm:col-span-2">
               <input value={form.name} onChange={on('name')} maxLength={255} placeholder="Rose lawn suit" className={inputCls(errors.name)} />
             </Field>
@@ -1882,7 +2078,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
             </div>
           </Section>
 
-          <Section title="Pricing" subtitle="Original price, discount, and final price stay in sync." delay={60}>
+          <Section title="Pricing" delay={60}>
             <div className="min-w-0 sm:col-span-2">
               <AdminSearchSelect
                 className="min-w-0"
@@ -1938,7 +2134,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
 
           <Section
             title={customMode ? 'Delivery' : 'Stock & delivery'}
-            subtitle={customMode ? 'Charges, time and where it ships from.' : 'Remaining and stock status update automatically.'}
             delay={120}
           >
             {!customMode && (
@@ -1958,7 +2153,20 @@ export default function ProductForm({ open, product, categories = [], groups = [
             )}
             <Field label="Delivery charges (Rs)" error={errors.deliveryCharges}>{num('deliveryCharges', { placeholder: '0' })}</Field>
             <Field label="Delivery time" optional>
-              <input value={form.deliveryTime} onChange={on('deliveryTime')} maxLength={100} placeholder="3-5 working days" className={inputCls()} />
+              <input
+                type="number"
+                min="1"
+                max="365"
+                step="1"
+                inputMode="numeric"
+                value={form.deliveryTime}
+                onChange={on('deliveryTime')}
+                placeholder="3"
+                aria-label="Delivery time in days"
+                className={inputCls(errors.deliveryTime)}
+              />
+              <span className="mt-1 block text-xs text-muted">days</span>
+              {errors.deliveryTime && <p role="alert" className="mt-1 text-xs font-medium text-error">{errors.deliveryTime}</p>}
             </Field>
             <Field label="Ships from" optional className="sm:col-span-2">
               <input value={form.deliveryFrom} onChange={on('deliveryFrom')} maxLength={150} placeholder="Lahore" className={inputCls()} />
@@ -1967,7 +2175,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
 
           <Section
             title="Extra details"
-            subtitle="Optional. Pick a name like Size or Color and type its values. They are highlighted on the product page."
             delay={140}
           >
             <div className="min-w-0 sm:col-span-2">
@@ -1976,7 +2183,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
                 onChange={setExtraAttributes}
                 errors={attrErrors}
                 listError={errors.extraAttributes}
-                onEnter={enterAttribute}
                 onClearError={(id) => {
                   setAttrErrors((current) => (current[id] ? { ...current, [id]: undefined } : current));
                   setErrors((current) => (current.extraAttributes ? { ...current, extraAttributes: undefined } : current));
@@ -1986,7 +2192,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
           </Section>
 
           {customMode && (
-            <Section title="Customizations" subtitle="Give customers clear choices and prices for their made-to-order product." delay={150}>
+            <Section title="Customizations" delay={150}>
               <Field label="Instructions for the customer" hint={`${form.customDetails.length}/1000`} className="sm:col-span-2">
                 <textarea
                   value={form.customDetails}
@@ -2002,48 +2208,39 @@ export default function ProductForm({ open, product, categories = [], groups = [
                 data-field-error={errors.customOptions ? '' : undefined}
                 className={`space-y-3 sm:col-span-2 ${errors.customOptions ? 'rounded-md border border-error/60 p-2' : ''}`}
               >
-                <div>
-                  <h4 className="text-sm font-semibold text-text">What can be customized</h4>
-                  <p className="text-xs text-muted">Each option price is added to the starting price for every item.</p>
-                </div>
-                <div className="space-y-2">
+                <h4 className="text-sm font-semibold text-text">What can be customized</h4>
+                <div className="min-w-0 space-y-2">
                   {customOptions.map((option) => editingOptionId === option.id ? (
-                    <div key={option.id} className="grid gap-2 rounded-md border border-accent/40 bg-surface p-3">
-                      <input
-                        aria-label="Customization name"
-                        value={optionEdit.label}
-                        maxLength={60}
-                        onChange={(event) => setOptionEdit((current) => ({ ...current, label: toTitleCase(event.target.value) }))}
-                        className={inputCls(optionErrors[option.id]?.label)}
-                      />
-                      {optionErrors[option.id]?.label && <p className="text-xs text-error">{optionErrors[option.id].label}</p>}
-                      <div className="grid grid-cols-1 gap-2 min-[481px]:grid-cols-[minmax(0,1fr)_auto_auto]">
-                        <input
-                          aria-label="Customization price in rupees"
-                          type="number"
-                          min="0"
-                          max="1000000"
-                          step="1"
-                          value={optionEdit.price}
-                          onChange={(event) => setOptionEdit((current) => ({
-                            ...current,
-                            price: normalizeNumberInput(event.target.value),
-                          }))}
-                          className={inputCls(optionErrors[option.id]?.price)}
-                        />
-                        {optionErrors[option.id]?.price && <p className="text-xs text-error">{optionErrors[option.id].price}</p>}
+                    <div
+                      key={option.id}
+                      data-field-error={Object.keys(optionErrors[option.id] || {}).length ? '' : undefined}
+                      className="min-w-0 space-y-2 rounded-md border border-accent/40 bg-surface p-3"
+                    >
+                      <OptionFields value={optionEdit} errors={optionErrors[option.id] || {}} onChange={updateEdit} />
+                      <div className="flex flex-wrap gap-2">
                         <ActionButton type="button" onClick={saveOptionEdit}>Save</ActionButton>
                         <ActionButton type="button" variant="secondary" onClick={() => { setEditingOptionId(null); setOptionErrors((current) => ({ ...current, [option.id]: undefined })); }}>Cancel</ActionButton>
                       </div>
                     </div>
                   ) : (
-                    <div key={option.id} className="flex items-center gap-2 rounded-md border border-border bg-bg px-3 py-2">
+                    <div key={option.id} className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-bg px-3 py-2">
                       <button
                         type="button"
-                        onClick={() => { setEditingOptionId(option.id); setOptionEdit({ label: option.label, price: String(option.price) }); }}
+                        onClick={() => {
+                          setEditingOptionId(option.id);
+                          setOptionEdit({
+                            label: option.label,
+                            price: String(option.price),
+                            type: option.type === 'perUnit' ? 'perUnit' : 'fixed',
+                            unit: option.unit || 'sq inch',
+                            chargeBeyondStandard: Boolean(option.chargeBeyondStandard),
+                            standardWidth: option.standardWidth ? String(option.standardWidth) : '',
+                            standardHeight: option.standardHeight ? String(option.standardHeight) : '',
+                          });
+                        }}
                         className="min-w-0 flex-1 truncate text-left text-sm font-medium text-text hover:text-accent"
                       >
-                        {option.label} · + Rs {Number(option.price).toLocaleString('en-PK')}
+                        {option.label} · {optionPriceText(option)}
                       </button>
                       <button
                         type="button"
@@ -2055,48 +2252,30 @@ export default function ProductForm({ open, product, categories = [], groups = [
                       </button>
                     </div>
                   ))}
-                  {optionDrafts.map((draft) => (
-                    <div key={draft.id} className="grid grid-cols-1 items-start gap-2 min-[481px]:grid-cols-[minmax(0,1fr)_8rem_auto]">
-                      <label className="block">
-                        <span className="sr-only">Customization name</span>
-                        <input
-                          value={draft.label}
-                          maxLength={60}
-                          onChange={(event) => updateDraft(draft.id, 'label', event.target.value)}
-                          placeholder="e.g. Embroidery"
-                          aria-invalid={Boolean(optionErrors[draft.id]?.label)}
-                          className={inputCls(optionErrors[draft.id]?.label)}
-                        />
-                        {optionErrors[draft.id]?.label && <span className="mt-1 block text-xs text-error">{optionErrors[draft.id].label}</span>}
-                      </label>
-                      <label className="block">
-                        <span className="sr-only">Customization price in rupees</span>
-                        <input
-                          value={draft.price}
-                          onChange={(event) => updateDraft(draft.id, 'price', event.target.value)}
-                          type="number"
-                          min="0"
-                          max="1000000"
-                          step="1"
-                          placeholder="PKR"
-                          aria-invalid={Boolean(optionErrors[draft.id]?.price)}
-                          className={inputCls(optionErrors[draft.id]?.price)}
-                        />
-                        {optionErrors[draft.id]?.price && <span className="mt-1 block text-xs text-error">{optionErrors[draft.id].price}</span>}
-                      </label>
-                      <div className="flex items-start gap-2">
-                        <ActionButton type="button" onClick={(event) => addCustomization(event, draft)}>Add</ActionButton>
-                        <button
-                          type="button"
-                          onClick={() => removeOptionDraft(draft.id)}
-                          aria-label="Remove customization input"
-                          className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
-                        >
-                          <X size={15} aria-hidden="true" />
-                        </button>
+                  {optionDrafts.map((draft) => {
+                    const draftErrors = optionErrors[draft.id] || {};
+                    const hasErr = Object.keys(draftErrors).length > 0;
+                    return (
+                      <div
+                        key={draft.id}
+                        data-field-error={hasErr ? '' : undefined}
+                        className={`min-w-0 space-y-2 rounded-md border p-3 ${hasErr ? 'border-error/60 bg-error/5' : 'border-border bg-bg'}`}
+                      >
+                        <OptionFields value={draft} errors={draftErrors} onChange={(key, value) => updateDraft(draft.id, key, value)} />
+                        <div className="flex flex-wrap gap-2">
+                          <ActionButton type="button" onClick={(event) => addCustomization(event, draft)}>Add</ActionButton>
+                          <button
+                            type="button"
+                            onClick={() => removeOptionDraft(draft.id)}
+                            aria-label="Remove customization input"
+                            className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
+                          >
+                            <X size={15} aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <button
                   type="button"
@@ -2113,7 +2292,6 @@ export default function ProductForm({ open, product, categories = [], groups = [
                   items={sampleImages}
                   onChange={updateSampleImages}
                   label="Sample images"
-                  hint="Add up to 15. The first is the product's main image."
                   max={15}
                   error={errors.sample}
                   disabled={saving}
@@ -2128,18 +2306,16 @@ export default function ProductForm({ open, product, categories = [], groups = [
             style={{ animationDelay: '180ms' }}
             data-field-error={errors.images || errors.designs ? '' : undefined}
             tabIndex={errors.images || errors.designs ? -1 : undefined}
-            className={`animate-rise min-w-0 rounded-xl border bg-surface p-4 sm:p-5 ${
+            className={`animate-rise relative z-0 min-w-0 rounded-xl border bg-surface p-4 focus-within:z-30 sm:p-5 ${
               errors.images || errors.designs ? 'border-error/60 ring-1 ring-error/30' : 'border-border'
             }`}
           >
             <h3 className="text-sm font-semibold text-text">Images</h3>
-            <p className="mt-0.5 text-xs text-muted">The first image is the main one. Tap the star on an image to make it main.</p>
             <div className="mt-3">
               <Switch
                 checked={Boolean(form.hasDesigns)}
                 onChange={setDesigns}
                 label="The images are different designs"
-                hint="Off: the same product from different angles. On: each image is a design or style the customer chooses before ordering."
               />
             </div>
             <button

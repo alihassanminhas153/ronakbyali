@@ -1,16 +1,29 @@
+// src/pages/shared/products/CustomizeCheckout.jsx
+//
+// Customization order, in steps that slide sideways like a marquee:
+//   1. Your details   saved profile / last order filled in, everything editable except the username
+//   2. Your order     product image, size / color picks, customizations (fixed or per unit), quantity,
+//                     reference images, delivery and a live price summary
+//   3. Account        guests only: Google, or a password, then the request is sent
+//
+// Reference images survive the Google sign-in redirect: they are kept in IndexedDB (lib/pendingFiles).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { useDispatch, useSelector } from 'react-redux';
+import { Check, ChevronLeft, Minus, Plus } from 'lucide-react';
 
 import { clearProductDetail, fetchProductBySlug, selectProductDetail, selectProductDetailStatus } from '../../../store/slices/productsSlice';
-import { clearLastPlacedOrder, placeCustomOrder, selectLastPlacedOrder, selectPlaceOrderError, selectPlaceOrderStatus } from '../../../store/slices/ordersSlice';
+import { clearLastPlacedOrder, fetchMyOrders, placeCustomOrder, selectLastPlacedOrder, selectPlaceOrderError, selectPlaceOrderStatus } from '../../../store/slices/ordersSlice';
 import { continueWithGoogle } from '../../../store/slices/authSlice';
 import { selectSalesList } from '../../../store/slices/saleSlice';
 import { getDeliveryChargesForLines } from '../../../store/slices/cartSlice';
 import { placeGuestCustomOrder } from '../../../store/slices/checkoutThunks';
 import { PATHS } from '../../../router/path';
 import { clearDraft, fillFromProfile, loadDraft, saveDraft, validateDetails } from '../../../lib/checkoutDraft';
-import customOrderService from '../../../lib/appwrite/customOrder';
+import { isAreaUnit, lengthUnitOf, parseCustomOptions, priceCustomSelection } from '../../../lib/customPricing';
+import { isColorAttribute, isCssColor, parseProductAttributes } from '../../../lib/productAttributes';
+import { clearPending, loadPending, savePending } from '../../../lib/pendingFiles';
+import { normalizeNumberInput } from '../../../lib/numberInput';
 import productService from '../../../lib/appwrite/product';
 import { getEffectivePricing } from '../../../lib/saleMath';
 import { GoogleButton, OrDivider, PasswordField } from '../../../ui/custom/checkout/CheckoutParts';
@@ -27,8 +40,28 @@ const DELIVERY_OPTIONS = [
 ];
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_FILES = 5;
+const PENDING_TTL = 24 * 60 * 60 * 1000;
+const STEP_LABELS = ['Your details', 'Your order', 'Account'];
 const money = (value) => `Rs ${Number(value || 0).toLocaleString('en-PK')}`;
 const baseForm = { customerName: '', customerPhone: '', customerEmail: '', city: '', address: '', notes: '', deliveryType: 'regular' };
+
+const cardCls = 'min-w-0 space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5';
+const fieldCls = (err) =>
+  `h-11 w-full min-w-0 rounded-md border bg-surface px-3 text-sm text-text transition-colors placeholder:text-muted/70 focus:border-accent ${
+    err ? 'border-error' : 'border-border hover:border-accent/50'
+  }`;
+
+const valuesSelected = (selection, name) => {
+  const selected = selection?.[name];
+  if (Array.isArray(selected)) return selected;
+  return selected ? [selected] : [];
+};
+
+const quantityForValue = (counts, name, value) => {
+  const quantity = counts?.[name]?.[value];
+  return quantity == null || quantity === '' ? '' : String(quantity);
+};
 
 function initialDraft(slug, profile) {
   const saved = loadDraft();
@@ -51,7 +84,7 @@ function useReferenceFiles() {
     const tooLarge = next.some((file) => file.size > MAX_FILE_SIZE);
     if (invalidType) return { error: 'Reference images must be JPG, PNG, or WebP files.' };
     if (tooLarge) return { error: 'Each reference image must be 5 MB or smaller.' };
-    if (files.length + next.length > 5) return { error: 'Choose no more than 5 reference images.' };
+    if (files.length + next.length > MAX_FILES) return { error: `Choose no more than ${MAX_FILES} reference images.` };
     setFiles((current) => [...current, ...next.map((file) => ({ file, url: URL.createObjectURL(file) }))]);
     return { error: '' };
   };
@@ -63,7 +96,12 @@ function useReferenceFiles() {
     filesRef.current.forEach((item) => URL.revokeObjectURL(item.url));
     setFiles([]);
   };
-  return { files, add, remove, clear };
+  // files read back from IndexedDB after the Google redirect
+  const restore = (list) => {
+    filesRef.current.forEach((item) => URL.revokeObjectURL(item.url));
+    setFiles(Array.from(list || []).slice(0, MAX_FILES).map((file) => ({ file, url: URL.createObjectURL(file) })));
+  };
+  return { files, add, remove, clear, restore };
 }
 
 export default function CustomizeCheckout() {
@@ -78,21 +116,32 @@ export default function CustomizeCheckout() {
   const placeError = useSelector(selectPlaceOrderError);
   const order = useSelector(selectLastPlacedOrder);
   const saved = useMemo(() => initialDraft(slug, profile), [slug]); // eslint-disable-line react-hooks/exhaustive-deps
+  const draftKey = `custom-order:${slug}`;
+
   const [form, setForm] = useState(saved.form);
   const [selectedIds, setSelectedIds] = useState(saved.draft?.selectedIds || []);
   const [quantity, setQuantity] = useState(saved.draft?.quantity || 1);
+  const [entries, setEntries] = useState({}); // option id -> { a, b }  (width/height, or one amount)
+  const [picks, setPicks] = useState({}); // attribute name -> selected values
+  const [attributeCounts, setAttributeCounts] = useState({});
   const [password, setPassword] = useState('');
-  const [step, setStep] = useState('details');
+  const [step, setStep] = useState(0);
+  const [moving, setMoving] = useState(false);
   const [errors, setErrors] = useState({});
   const [fileError, setFileError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [deliveryCharge, setDeliveryCharge] = useState(0);
   const [deliveryError, setDeliveryError] = useState('');
   const [deliveryLoading, setDeliveryLoading] = useState(false);
-  const [needsFiles, setNeedsFiles] = useState(Boolean(saved.draft?.needsReferenceFiles || location.state?.needsReferenceFiles));
+  const [restored, setRestored] = useState(false);
+  const [needsFiles] = useState(Boolean(saved.draft?.needsReferenceFiles || saved.draft?.hasReferenceFiles || location.state?.needsReferenceFiles));
   const fileInput = useRef(null);
-  const formRef = useRef(null);
+  const trackRef = useRef(null);
+  const moveTimer = useRef(null);
   const referenceFiles = useReferenceFiles();
+
+  const panes = profile ? 2 : 3;
+  const idx = Math.min(step, panes - 1);
 
   useEffect(() => {
     dispatch(fetchProductBySlug(slug));
@@ -100,23 +149,122 @@ export default function CustomizeCheckout() {
   }, [dispatch, slug]);
 
   useEffect(() => () => dispatch(clearLastPlacedOrder()), [dispatch]);
+  useEffect(() => () => window.clearTimeout(moveTimer.current), []);
 
+  /* saved account data: profile first, then the last order for anything still empty. Username is never editable. */
   useEffect(() => {
     if (profile) setForm((current) => fillFromProfile(current, profile));
   }, [profile]);
 
-  const options = useMemo(() => customOrderService.parseOptions(product), [product]);
-  const pricing = useMemo(
-    () => product ? customOrderService.priceSelection(product, selectedIds, quantity, sales) : false,
-    [product, selectedIds, quantity, sales],
-  );
-  const basePrice = product ? getEffectivePricing(product, sales).price : 0;
-  const subtotal = pricing && pricing.subtotal;
-  const total = (Number(subtotal) || 0) + deliveryCharge;
-  const selectedOptions = options.filter((option) => selectedIds.includes(option.id));
+  useEffect(() => {
+    if (!profile) return undefined;
+    let active = true;
+    dispatch(fetchMyOrders({ limit: 1, offset: 0 })).then((result) => {
+      if (!active || !fetchMyOrders.fulfilled.match(result)) return;
+      const latest = result.payload?.rows?.[0];
+      if (!latest) return;
+      setForm((current) => ({
+        ...current,
+        customerName: current.customerName || latest.customerName || '',
+        customerPhone: current.customerPhone || latest.customerPhone || '',
+        customerEmail: current.customerEmail || latest.customerEmail || '',
+        city: current.city || latest.city || '',
+        address: current.address || latest.address || '',
+      }));
+    });
+    return () => { active = false; };
+  }, [dispatch, profile]);
+
+  /* come back from the Google redirect: restore the picks and the reference images */
+  useEffect(() => {
+    let active = true;
+    loadPending(draftKey)
+      .then((pending) => {
+        if (!active || !pending) return;
+        if (Date.now() - (pending.savedAt || 0) > PENDING_TTL) {
+          clearPending(draftKey).catch(() => {});
+          return;
+        }
+        const state = pending.state || {};
+        if (Array.isArray(state.selectedIds)) setSelectedIds(state.selectedIds);
+        if (state.quantity) setQuantity(state.quantity);
+        if (state.entries) setEntries(state.entries);
+        if (state.picks) setPicks(state.picks);
+        if (state.attributeCounts) setAttributeCounts(state.attributeCounts);
+        if (state.step) setStep(state.step);
+        if (pending.files?.length) referenceFiles.restore(pending.files);
+      })
+      .catch((error) => console.error('Could not restore the saved customization:', error))
+      .finally(() => { if (active) setRestored(true); });
+    return () => { active = false; };
+  }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const options = useMemo(() => parseCustomOptions(product?.customOptions), [product]);
+  const attributes = useMemo(() => parseProductAttributes(product?.extraAttributes), [product]);
+
+  // a detail with a single value needs no choice
+  useEffect(() => {
+    if (!attributes.length) return;
+    setPicks((current) => {
+      let changed = false;
+      const next = { ...current };
+      attributes.forEach((attr) => {
+        const selected = valuesSelected(next, attr.name);
+        if (selected.length === 0 && attr.values.length === 1) {
+          next[attr.name] = [attr.values[0]];
+          changed = true;
+        } else if (typeof next[attr.name] === 'string') {
+          next[attr.name] = selected;
+          changed = true;
+        }
+      });
+      return changed ? next : current;
+    });
+  }, [attributes]);
 
   useEffect(() => {
-    if (!product || !pricing || form.deliveryType === 'pickup') {
+    const defaults = {};
+    attributes.forEach((attr) => {
+      valuesSelected(picks, attr.name).forEach((value) => {
+        if (attributeCounts[attr.name]?.[value] == null) {
+          defaults[attr.name] = { ...defaults[attr.name], [value]: '1' };
+        }
+      });
+    });
+    if (Object.keys(defaults).length) {
+      setAttributeCounts((current) => ({
+        ...current,
+        ...Object.fromEntries(Object.entries(defaults).map(([name, values]) => [
+          name,
+          { ...values, ...current[name] },
+        ])),
+      }));
+    }
+  }, [attributes, picks, attributeCounts]);
+
+  /* live price */
+  const primaryAttribute = attributes.find((attr) => /^size$/i.test(attr.name)) || attributes[0];
+  const attributeQuantity = primaryAttribute
+    ? valuesSelected(picks, primaryAttribute.name).reduce(
+      (sum, value) => sum + (Number(attributeCounts[primaryAttribute.name]?.[value]) || 0),
+      0,
+    )
+    : 0;
+  const qty = attributes.length ? attributeQuantity : Number(quantity) || 0;
+  const unitPricing = product ? getEffectivePricing(product, sales) : null;
+  const basePrice = Number(unitPricing?.price) || 0;
+  const originalPrice = Math.max(Number(unitPricing?.originalPrice) || 0, basePrice);
+  const extras = useMemo(
+    () => priceCustomSelection({ options, selectedIds, entries, quantity: qty }),
+    [options, selectedIds, entries, qty],
+  );
+  const baseTotal = basePrice * qty;
+  const saving = Math.max(0, (originalPrice - basePrice) * qty);
+  const subtotal = baseTotal + extras.total;
+  const total = subtotal + deliveryCharge;
+
+  useEffect(() => {
+    if (!product || qty < 1 || form.deliveryType === 'pickup') {
       setDeliveryCharge(0);
       setDeliveryError('');
       setDeliveryLoading(false);
@@ -125,7 +273,7 @@ export default function CustomizeCheckout() {
     let active = true;
     setDeliveryLoading(true);
     setDeliveryError('');
-    getDeliveryChargesForLines([{ product, quantity: Number(quantity) }], subtotal)
+    getDeliveryChargesForLines([{ product, quantity: qty }], subtotal)
       .then((charge) => {
         if (!active) return;
         if (charge === false || !Number.isFinite(Number(charge))) {
@@ -141,83 +289,215 @@ export default function CustomizeCheckout() {
         if (active) setDeliveryLoading(false);
       });
     return () => { active = false; };
-  }, [product, quantity, subtotal, form.deliveryType, pricing]);
+  }, [product, qty, subtotal, form.deliveryType]);
 
+  const clearError = (key) => setErrors((current) => (current[key] ? { ...current, [key]: undefined } : current));
   const setField = (key) => (event) => {
     setForm((current) => ({ ...current, [key]: event.target.value }));
-    setErrors((current) => ({ ...current, [key]: undefined }));
+    clearError(key);
   };
-
   const toggleOption = (id) => {
-    setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
-    setErrors((current) => ({ ...current, selectedIds: undefined }));
+    setSelectedIds((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]));
+    clearError('selectedIds');
+  };
+  const setEntry = (id, key, value) => {
+    setEntries((current) => ({ ...current, [id]: { ...current[id], [key]: normalizeNumberInput(value) } }));
+    clearError(`entry:${id}`);
+  };
+  const togglePick = (name, value) => {
+    setPicks((current) => {
+      const selected = valuesSelected(current, name);
+      const next = selected.includes(value)
+        ? selected.filter((item) => item !== value)
+        : [...selected, value];
+      return { ...current, [name]: next };
+    });
+    setAttributeCounts((current) => ({
+      ...current,
+      [name]: {
+        ...current[name],
+        ...(valuesSelected(picks, name).includes(value) ? {} : { [value]: current[name]?.[value] || '1' }),
+      },
+    }));
+    clearError(`attr:${name}`);
+  };
+  const changeAttributeCount = (name, value, count) => {
+    setAttributeCounts((current) => ({ ...current, [name]: { ...current[name], [value]: count } }));
+    clearError(`attr:${name}`);
+  };
+  const changeQuantity = (value) => {
+    setQuantity(value);
+    clearError('quantity');
   };
 
-  const saveGuestDraft = () => saveDraft({
-    isCustom: true,
-    productId: product.$id,
-    slug: product.slug,
-    selectedIds,
-    quantity: Number(quantity),
-    form,
-    hasReferenceFiles: referenceFiles.files.length > 0,
-    returnPath: location.pathname,
-  });
-
-  const continueGoogle = () => {
-    if (!saveGuestDraft()) {
-      setSubmitError('Could not save your customization details. Please continue with email and password instead.');
-      return;
-    }
-    dispatch(continueWithGoogle());
+  /* steps */
+  const goTo = (next) => {
+    setStep(next);
+    setMoving(true);
+    window.clearTimeout(moveTimer.current);
+    moveTimer.current = window.setTimeout(() => setMoving(false), 360);
+    requestAnimationFrame(() => trackRef.current?.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
-  const submit = async (event) => {
-    event.preventDefault();
-    const nextErrors = validateDetails(form, { needEmail: !profile });
-    if (options.length && !selectedIds.length) nextErrors.selectedIds = 'Choose at least one customization.';
-    const count = Number(quantity);
-    if (!Number.isInteger(count) || count < 1 || count > 50) nextErrors.quantity = 'Choose a quantity between 1 and 50.';
-    setErrors(nextErrors);
-    setFileError('');
-    setSubmitError('');
-    if (Object.keys(nextErrors).length) {
-      const first = Object.keys(nextErrors)[0];
-      formRef.current?.querySelector(`[name="${first}"]`)?.focus();
-      return;
-    }
-    if (!pricing) {
-      setErrors({ selectedIds: customOrderService.lastError || 'Choose at least one customization.' });
-      return;
-    }
-    if (deliveryError || deliveryLoading) return;
+  // after the red state has rendered, bring the first problem to the middle of the screen
+  const revealError = (pane, firstKey) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const root = trackRef.current?.querySelector(`[data-pane="${pane}"]`);
+      const target = root?.querySelector('[data-field-error]')
+        || root?.querySelector('[aria-invalid="true"]')
+        || (firstKey ? root?.querySelector(`[name="${firstKey}"]`) : null);
+      if (!target) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const control = target.matches('input, textarea, select, button') ? target : target.querySelector('input, textarea, select, button');
+      try {
+        (control || target).focus({ preventScroll: true });
+      } catch {
+        // focus is a nicety only
+      }
+    }));
+  };
 
-    if (!profile && step === 'details') {
-      setStep('password');
-      return;
+  const checkDetails = () => validateDetails(form, { needEmail: !profile });
+  const checkOrder = () => {
+    const found = {};
+    attributes.forEach((attr) => {
+      const selected = valuesSelected(picks, attr.name);
+      if (!selected.length) {
+        found[`attr:${attr.name}`] = `Choose at least one ${attr.name.toLowerCase()}.`;
+        return;
+      }
+      const counts = selected.map((value) => Number(attributeCounts[attr.name]?.[value]));
+      if (counts.some((count) => !Number.isInteger(count) || count < 1 || count > 50)) {
+        found[`attr:${attr.name}`] = `Enter a quantity from 1 to 50 for every selected ${attr.name.toLowerCase()}.`;
+      }
+      if (counts.reduce((sum, count) => sum + (Number.isFinite(count) ? count : 0), 0) !== qty) {
+        found[`attr:${attr.name}`] = `The ${attr.name.toLowerCase()} quantities must add up to ${qty}.`;
+      }
+    });
+    if (options.length && !selectedIds.length) found.selectedIds = 'Choose at least one customization.';
+    extras.missing.forEach((id) => {
+      const option = options.find((item) => item.id === id);
+      found[`entry:${id}`] = isAreaUnit(option?.unit) ? 'Enter the width and the height.' : 'Enter the amount.';
+    });
+    if (!attributes.length) {
+      const count = Number(quantity);
+      if (!Number.isInteger(count) || count < 1 || count > 50) found.quantity = 'Choose a quantity between 1 and 50.';
+    } else if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
+      found[`attr:${primaryAttribute?.name || attributes[0].name}`] = 'The total quantity must be between 1 and 50.';
     }
+    return found;
+  };
 
+  // sent inside `form` (the order thunks forward it untouched); customOrder.js re-prices everything from the product
+  const customEntries = Object.fromEntries(
+    extras.lines.filter((line) => line.type === 'perUnit').map((line) => [line.id, line.entry || {}]),
+  );
+  const customAttributes = Object.fromEntries(attributes.map((attr) => [
+    attr.name,
+    valuesSelected(picks, attr.name).map((value) => ({
+      value,
+      quantity: Number(attributeCounts[attr.name]?.[value]) || 0,
+    })),
+  ]));
+
+  const place = async (guestPassword) => {
     const payload = {
       product,
-      quantity: count,
+      quantity: qty,
       selectedIds,
-      form: { ...form, deliveryCharges: deliveryCharge },
+      form: { ...form, deliveryCharges: deliveryCharge, customEntries, customAttributes },
       files: referenceFiles.files.map((item) => item.file),
     };
     const result = profile
       ? await dispatch(placeCustomOrder({ ...payload, toast: true }))
-      : await dispatch(placeGuestCustomOrder({ ...payload, password }));
+      : await dispatch(placeGuestCustomOrder({ ...payload, password: guestPassword }));
     if (placeCustomOrder.fulfilled.match(result) || placeGuestCustomOrder.fulfilled.match(result)) {
       clearDraft();
+      clearPending(draftKey).catch(() => {});
       referenceFiles.clear();
-      setNeedsFiles(false);
       setForm({ ...baseForm, deliveryType: 'regular' });
       setSelectedIds([]);
+      setEntries({});
+      setPicks({});
+      setAttributeCounts({});
       setQuantity(1);
       setPassword('');
+      setStep(0);
     } else if (result.payload && typeof result.payload === 'string') {
       setSubmitError(result.payload);
     }
+  };
+
+  const handlePrimary = async (event) => {
+    event.preventDefault();
+    setSubmitError('');
+
+    if (idx === 0) {
+      const found = checkDetails();
+      setErrors(found);
+      if (Object.keys(found).length) {
+        revealError(0, Object.keys(found)[0]);
+        return;
+      }
+      goTo(1);
+      return;
+    }
+
+    if (idx === 1) {
+      const details = checkDetails();
+      if (Object.keys(details).length) {
+        setErrors(details);
+        goTo(0);
+        revealError(0, Object.keys(details)[0]);
+        return;
+      }
+      const found = checkOrder();
+      setErrors(found);
+      if (Object.keys(found).length) {
+        revealError(1);
+        return;
+      }
+      if (deliveryError || deliveryLoading) return;
+      if (profile) await place();
+      else goTo(2);
+      return;
+    }
+
+    if (password.length < 8) {
+      setErrors({ password: 'Use at least 8 characters.' });
+      revealError(2);
+      return;
+    }
+    setErrors({});
+    await place(password);
+  };
+
+  const continueGoogle = async () => {
+    setSubmitError('');
+    const ok = saveDraft({
+      isCustom: true,
+      productId: product.$id,
+      slug: product.slug,
+      selectedIds,
+      quantity: qty,
+      form,
+      hasReferenceFiles: referenceFiles.files.length > 0,
+      returnPath: location.pathname,
+    });
+    if (!ok) {
+      setSubmitError('Could not save your customization details. Please continue with email and password instead.');
+      return;
+    }
+    try {
+      // wait for the files to be stored BEFORE the page leaves for Google
+      await savePending(draftKey, {
+        files: referenceFiles.files.map((item) => item.file),
+        state: { selectedIds, quantity, entries, picks, attributeCounts, step: 1 },
+      });
+    } catch (error) {
+      console.error('Could not keep the reference images for sign-in:', error);
+    }
+    dispatch(continueWithGoogle());
   };
 
   if (productStatus === 'failed') return <NotFound message="This product is not available for customization." />;
@@ -231,7 +511,6 @@ export default function CustomizeCheckout() {
         <section className="rounded-2xl border border-border bg-surface p-6 text-center sm:p-10">
           <OrderSuccessArt className="mx-auto w-full max-w-xs" decorative />
           <h2 className="mt-4 font-display text-2xl font-bold text-text">We will contact you soon to confirm</h2>
-          <p className="mt-2 text-sm text-muted">Your customization request has been received.</p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             {profile?.username && <Link className="btn btn-primary" to={PATHS.user.orders(profile.username)}>View my orders</Link>}
             <Link className="btn btn-ghost" to={PATHS.products}>Continue shopping</Link>
@@ -246,140 +525,410 @@ export default function CustomizeCheckout() {
   const sampleImages = [...new Set([...(product.imageIds || []), ...(product.customFileId ? [product.customFileId] : [])])]
     .map((id) => productService.getImageUrl(id));
   const busy = placeStatus === 'loading';
+  const blocked = busy || (idx >= 1 && (deliveryLoading || Boolean(deliveryError)));
+  const showFilesWarning = needsFiles && restored && referenceFiles.files.length === 0;
+
+  const primaryLabel = idx === 0
+    ? 'Next'
+    : idx === 1
+      ? (profile ? (busy ? 'Sending request…' : `Send request · ${money(total)}`) : `Buy · ${money(total)}`)
+      : (busy ? 'Please wait…' : 'Create account & send request');
+
+  // pane wrapper: the inactive panes collapse once the slide has finished so the page is only as tall as the active step
+  const paneProps = (n) => {
+    const active = idx === n;
+    const hidden = !active && !moving;
+    return {
+      'data-pane': n,
+      'aria-hidden': !active,
+      style: { width: `${100 / panes}%` },
+      className: `min-w-0 shrink-0 px-0.5 ${hidden ? 'invisible h-0 overflow-hidden' : ''}`,
+    };
+  };
+
+  const stepper = (
+    <ol className="flex items-center gap-2 text-xs font-medium" aria-label="Steps">
+      {STEP_LABELS.slice(0, panes).map((label, n) => {
+        const done = n < idx;
+        const current = n === idx;
+        return (
+          <li key={label} className="flex min-w-0 flex-1 items-center gap-2">
+            <button
+              type="button"
+              disabled={!done || busy}
+              onClick={() => goTo(n)}
+              className="flex min-w-0 items-center gap-2 disabled:cursor-default"
+              aria-current={current ? 'step' : undefined}
+            >
+              <span className={`grid size-6 shrink-0 place-items-center rounded-full text-[11px] ${done || current ? 'bg-accent text-on-accent' : 'bg-surface-alt text-muted'}`}>
+                {done ? <Check size={13} aria-hidden="true" /> : n + 1}
+              </span>
+              <span className={`truncate ${current ? 'text-text' : 'text-muted'}`}>{label}</span>
+            </button>
+            {n < panes - 1 && <span aria-hidden="true" className={`h-px flex-1 ${done ? 'bg-accent' : 'bg-border'}`} />}
+          </li>
+        );
+      })}
+    </ol>
+  );
 
   return (
-    <div className="space-y-5">
-      <PageHeader art={<OrderFormArt decorative />} title="Customize your order" subtitle="Choose your options and tell us how you would like it made." />
-      {needsFiles && (
+    <div className="mx-auto min-w-0 max-w-3xl space-y-4 pb-28 sm:pb-0">
+      <PageHeader art={<OrderFormArt decorative />} title="Customize your order" />
+      {showFilesWarning && (
         <p role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-text">
-          Please select your reference images again. Images cannot be kept while you sign in.
+          Please select your reference images again.
         </p>
       )}
-      {!profile && (
-        <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
-          <p className="text-sm text-muted">Sign in or create an account to send your customization request.</p>
-          <GoogleButton onClick={continueGoogle} disabled={busy} />
-          <OrDivider />
-          <p className="text-xs text-muted">You can also continue with your email and password after filling the form.</p>
-        </div>
-      )}
-      <form ref={formRef} onSubmit={submit} noValidate className="space-y-5">
-        <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-product-summary">
-          <h2 id="custom-product-summary" className="text-lg font-semibold text-text">Product summary</h2>
-          <div className="flex flex-col gap-4 sm:flex-row">
-            {productImage && <img src={productImage} alt={product.name} loading="lazy" className="h-36 w-full rounded-lg bg-surface-alt object-contain sm:w-36" />}
-            <div className="min-w-0 flex-1">
-              <h3 className="font-semibold text-text">{product.name}</h3>
-              <p className="mt-1 text-sm text-muted">Starting price: {money(basePrice)} each</p>
-              {product.customDetails && <p className="mt-3 whitespace-pre-line text-sm text-muted">{product.customDetails}</p>}
-              {sampleImages.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-2" aria-label="Product sample images">
-                  {sampleImages.map((url, index) => (
-                    <a key={`${product.imageIds?.[index] || product.customFileId}-${index}`} href={url} target="_blank" rel="noreferrer">
-                      <img src={url} alt={`${product.name} sample ${index + 1}`} className="size-20 rounded-md border border-border object-cover" />
-                    </a>
-                  ))}
+      {stepper}
+
+      <form onSubmit={handlePrimary} noValidate className="min-w-0">
+        <div className="-mx-0.5 overflow-hidden">
+          <div
+            ref={trackRef}
+            className="flex items-start transition-transform duration-300 ease-out motion-reduce:transition-none"
+            style={{ width: `${panes * 100}%`, transform: `translateX(-${idx * (100 / panes)}%)` }}
+          >
+            {/* ---------- 1. your details ---------- */}
+            <div {...paneProps(0)}>
+              <section className={cardCls} aria-labelledby="custom-customer-heading">
+                <h2 id="custom-customer-heading" className="text-lg font-semibold text-text">Your details</h2>
+                {profile?.username && (
+                  <div className="min-w-0">
+                    <span className="mb-1.5 block text-sm font-medium text-text">Username</span>
+                    <div className="flex h-11 min-w-0 items-center rounded-md border border-border bg-surface-alt px-3 text-sm text-muted" aria-readonly="true">
+                      <span className="truncate">@{profile.username}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+                  <TextInput name="customerName" label="Name" required autoComplete="name" value={form.customerName} onChange={setField('customerName')} error={errors.customerName} maxLength={128} />
+                  <TextInput name="customerPhone" label="Phone" required type="tel" autoComplete="tel" value={form.customerPhone} onChange={setField('customerPhone')} error={errors.customerPhone} maxLength={20} />
+                  <TextInput name="customerEmail" label="Email" required={!profile} type="email" autoComplete="email" value={form.customerEmail} onChange={setField('customerEmail')} error={errors.customerEmail} maxLength={320} />
+                  <TextInput name="city" label="City" required autoComplete="address-level2" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} />
+                  <TextInput name="address" className="sm:col-span-2" label="Address" required as="textarea" rows={2} inputClassName="resize-none" autoComplete="street-address" value={form.address} onChange={setField('address')} error={errors.address} maxLength={500} />
                 </div>
-              )}
+              </section>
             </div>
-          </div>
-        </section>
 
-        <section className="space-y-3 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-options-heading">
-          <h2 id="custom-options-heading" className="text-lg font-semibold text-text">Choose customizations</h2>
-          <fieldset className="space-y-2">
-            <legend className="sr-only">Available customizations</legend>
-            {options.map((option) => (
-              <label key={option.id} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2 hover:border-accent">
-                <input type="checkbox" checked={selectedIds.includes(option.id)} onChange={() => toggleOption(option.id)} className="size-4 accent-accent" />
-                <span className="flex-1 text-sm font-medium text-text">{option.label}</span>
-                <span className="text-sm tabular-nums text-muted">+ {money(option.price)}</span>
-              </label>
-            ))}
-          </fieldset>
-          {errors.selectedIds && <p role="alert" className="text-sm text-error">{errors.selectedIds}</p>}
-        </section>
+            {/* ---------- 2. your order ---------- */}
+            <div {...paneProps(1)}>
+              <div className="min-w-0 space-y-4">
+                <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface" aria-labelledby="custom-product-summary">
+                  {productImage && <img src={productImage} alt={product.name} className="h-40 w-full object-cover sm:hidden" />}
+                  <div className="flex min-w-0 items-center gap-4 p-4 sm:p-5">
+                    {productImage && <img src={productImage} alt="" className="hidden size-20 shrink-0 rounded-lg bg-surface-alt object-cover sm:block" />}
+                    <div className="min-w-0 flex-1">
+                      <h2 id="custom-product-summary" className="truncate text-lg font-semibold text-text">{product.name}</h2>
+                      <p className="text-sm text-muted">From {money(basePrice)} each</p>
+                    </div>
+                    <p className="shrink-0 text-lg font-semibold tabular-nums text-text" aria-live="polite">{money(subtotal)}</p>
+                  </div>
+                  {(product.customDetails || sampleImages.length > 1) && (
+                    <div className="space-y-3 border-t border-border p-4 sm:p-5">
+                      {product.customDetails && <p className="whitespace-pre-line text-sm text-muted">{product.customDetails}</p>}
+                      {sampleImages.length > 1 && (
+                        <div className="flex flex-wrap gap-2" aria-label="Product sample images">
+                          {sampleImages.map((url, index) => (
+                            <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer">
+                              <img src={url} alt={`${product.name} sample ${index + 1}`} className="size-16 rounded-md border border-border object-cover" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
 
-        <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-details-heading">
-          <h2 id="custom-details-heading" className="text-lg font-semibold text-text">Your request</h2>
-          <TextInput name="quantity" label="Quantity" type="number" min="1" max="50" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} error={errors.quantity} />
-          <div>
-            <span className="mb-2 block text-sm font-medium text-text">Reference images (optional)</span>
-            <label
-              tabIndex={0}
-              onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.current?.click(); } }}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                const result = referenceFiles.add(event.dataTransfer.files);
-                setFileError(result.error);
-              }}
-              className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-bg p-4 text-center text-sm text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <span>Choose or drop up to 5 JPG, PNG, or WebP images · 5 MB each</span>
-              <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={(event) => {
-                const result = referenceFiles.add(event.target.files);
-                setFileError(result.error);
-                event.target.value = '';
-              }} />
-            </label>
-            {referenceFiles.files.length > 0 && (
-              <ul className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                {referenceFiles.files.map((item) => (
-                  <li key={item.url} className="relative">
-                    <img src={item.url} alt={item.file.name} className="aspect-square w-full rounded-md border border-border object-cover" />
-                    <button type="button" aria-label={`Remove ${item.file.name}`} onClick={() => referenceFiles.remove(item)} className="absolute right-1 top-1 rounded bg-bg/90 px-2 py-1 text-xs text-text">Remove</button>
-                  </li>
-                ))}
-              </ul>
+                {attributes.length > 0 && (
+                  <section className={cardCls} aria-labelledby="custom-attributes-heading">
+                    <h2 id="custom-attributes-heading" className="text-lg font-semibold text-text">Choose your options</h2>
+                    {attributes.map((attr) => {
+                      const error = errors[`attr:${attr.name}`];
+                      return (
+                        <div key={attr.name} data-field-error={error ? '' : undefined} tabIndex={error ? -1 : undefined} className={`min-w-0 rounded-lg ${error ? 'border border-error/60 bg-error/5 p-2' : ''}`}>
+                          <p className={`mb-2 text-sm font-medium ${error ? 'text-error' : 'text-text'}`}>{attr.name}</p>
+                          <div className="flex min-w-0 flex-wrap gap-2" aria-label={attr.name}>
+                            {attr.values.map((value) => {
+                              const on = valuesSelected(picks, attr.name).includes(value);
+                              return (
+                                <div key={value} className="flex min-w-0 items-center gap-2">
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={on}
+                                    aria-label={`${value}${isColorAttribute(attr.name) ? '' : ` ${attr.name}`}`}
+                                    onClick={() => togglePick(attr.name, value)}
+                                    title={value}
+                                    className={`inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                                      on ? 'border-accent bg-accent-soft text-accent' : 'border-border bg-bg text-text hover:border-accent/60'
+                                    }`}
+                                  >
+                                    {isColorAttribute(attr.name) ? (
+                                      <span aria-hidden="true" className="size-5 shrink-0 rounded-sm border border-black/20" style={{ backgroundColor: isCssColor(value) ? value : '#9ca3af' }} />
+                                    ) : <span className="truncate">{value}</span>}
+                                    {on && <Check size={14} aria-hidden="true" />}
+                                  </button>
+                                  {on && (
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      max="50"
+                                      step="1"
+                                      inputMode="numeric"
+                                      aria-label={`Quantity of ${value} ${attr.name}`}
+                                      value={quantityForValue(attributeCounts, attr.name, value)}
+                                      onChange={(event) => changeAttributeCount(attr.name, value, event.target.value)}
+                                      aria-invalid={Boolean(error) || undefined}
+                                      className={`${fieldCls(error)} h-10 w-20 shrink-0 text-center`}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {valuesSelected(picks, attr.name).length > 0 && attr.values.length > 1 && <span className="mt-2 block text-xs text-muted">Enter the quantity for each selected option.</span>}
+                          {error && <p role="alert" className="mt-1.5 text-xs font-medium text-error">{error}</p>}
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {options.length > 0 && (
+                  <section className={cardCls} aria-labelledby="custom-options-heading">
+                    <h2 id="custom-options-heading" className="text-lg font-semibold text-text">Choose customizations</h2>
+                    <div
+                      data-field-error={errors.selectedIds ? '' : undefined}
+                      tabIndex={errors.selectedIds ? -1 : undefined}
+                      className={`min-w-0 space-y-2 rounded-lg ${errors.selectedIds ? 'border border-error/60 bg-error/5 p-2' : ''}`}
+                    >
+                      {options.map((option) => {
+                        const checked = selectedIds.includes(option.id);
+                        const perUnit = option.type === 'perUnit';
+                        const area = perUnit && isAreaUnit(option.unit);
+                        const entry = entries[option.id] || {};
+                        const line = extras.lines.find((item) => item.id === option.id);
+                        const entryError = errors[`entry:${option.id}`];
+                        return (
+                          <div key={option.id} className={`min-w-0 rounded-lg border bg-bg ${checked ? 'border-accent' : 'border-border'}`}>
+                            <label className="flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2">
+                              <input type="checkbox" checked={checked} onChange={() => toggleOption(option.id)} className="size-4 shrink-0 accent-accent" />
+                              <span className="min-w-0 flex-1 text-sm font-medium text-text">{option.label}</span>
+                              <span className="shrink-0 text-sm tabular-nums text-muted">
+                                {perUnit ? `${money(option.price)} / ${option.unit}` : `+ ${money(option.price)}`}
+                              </span>
+                            </label>
+                            {checked && perUnit && (
+                              <div data-field-error={entryError ? '' : undefined} tabIndex={entryError ? -1 : undefined} className="min-w-0 space-y-2 border-t border-border px-3 pb-3 pt-2.5">
+                                {area ? (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    {[['a', 'Width'], ['b', 'Height']].map(([key, name]) => (
+                                      <label key={key} className="block min-w-0">
+                                        <span className="mb-1 block text-xs font-medium text-muted">{name} ({lengthUnitOf(option.unit)})</span>
+                                        <input
+                                          type="number"
+                                          min="0.01"
+                                          step="any"
+                                          inputMode="decimal"
+                                          max="100000"
+                                          value={entry[key] ?? ''}
+                                          onChange={(e) => setEntry(option.id, key, e.target.value)}
+                                          aria-invalid={Boolean(entryError) || undefined}
+                                          placeholder="0"
+                                          className={fieldCls(entryError)}
+                                        />
+                                      </label>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <label className="block min-w-0">
+                                    <span className="mb-1 block text-xs font-medium text-muted">Amount ({option.unit})</span>
+                                    <input
+                                      type="number"
+                                      min="0.01"
+                                      step="any"
+                                      inputMode="decimal"
+                                      max="100000"
+                                      value={entry.a ?? ''}
+                                      onChange={(e) => setEntry(option.id, 'a', e.target.value)}
+                                      aria-invalid={Boolean(entryError) || undefined}
+                                      placeholder="0"
+                                      className={fieldCls(entryError)}
+                                    />
+                                  </label>
+                                )}
+                                <p className="text-xs tabular-nums text-muted" aria-live="polite">
+                                  {line?.measure
+                                    ? `${line.measure} ${option.unit}${line.standardMeasure ? ` (${line.chargeableMeasure} charged above ${line.standardMeasure} included)` : ''} × ${money(option.price)} = ${money(line.each)} each`
+                                    : `${money(option.price)} per ${option.unit}`}
+                                </p>
+                                {entryError && <p role="alert" className="text-xs font-medium text-error">{entryError}</p>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {errors.selectedIds && <p role="alert" className="text-sm font-medium text-error">{errors.selectedIds}</p>}
+                  </section>
+                )}
+
+                <section className={cardCls} aria-labelledby="custom-details-heading">
+                  <h2 id="custom-details-heading" className="text-lg font-semibold text-text">Your request</h2>
+                  {!attributes.length && (
+                    <div data-field-error={errors.quantity ? '' : undefined} tabIndex={errors.quantity ? -1 : undefined} className="min-w-0">
+                      <span className={`mb-1.5 block text-sm font-medium ${errors.quantity ? 'text-error' : 'text-text'}`}>Quantity</span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <button type="button" aria-label="Decrease quantity" disabled={qty <= 1} onClick={() => changeQuantity(String(Math.max(1, qty - 1)))} className="grid size-11 shrink-0 place-items-center rounded-md border border-border text-text disabled:opacity-40">
+                          <Minus size={16} aria-hidden="true" />
+                        </button>
+                        <input
+                          name="quantity"
+                          type="number"
+                          min="1"
+                          max="50"
+                          step="1"
+                          inputMode="numeric"
+                          value={quantity}
+                          onChange={(e) => changeQuantity(e.target.value)}
+                          aria-label="Quantity"
+                          aria-invalid={Boolean(errors.quantity) || undefined}
+                          className={`${fieldCls(errors.quantity)} text-center`}
+                        />
+                        <button type="button" aria-label="Increase quantity" disabled={qty >= 50} onClick={() => changeQuantity(String(Math.min(50, qty + 1)))} className="grid size-11 shrink-0 place-items-center rounded-md border border-border text-text disabled:opacity-40">
+                          <Plus size={16} aria-hidden="true" />
+                        </button>
+                      </div>
+                      {errors.quantity && <p role="alert" className="mt-1.5 text-xs font-medium text-error">{errors.quantity}</p>}
+                    </div>
+                  )}
+                  {attributes.length > 0 && (
+                    <p className="text-sm font-medium text-text" aria-live="polite">
+                      Total items: <span className="tabular-nums">{qty}</span>
+                    </p>
+                  )}
+
+                  <div className="min-w-0">
+                    <span className="mb-2 block text-sm font-medium text-text">Reference images (optional)</span>
+                    <label
+                      tabIndex={0}
+                      onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.current?.click(); } }}
+                      onDragOver={(event) => event.preventDefault()}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        setFileError(referenceFiles.add(event.dataTransfer.files).error);
+                      }}
+                      className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-bg p-4 text-center text-sm text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      <span>Choose or drop up to {MAX_FILES} JPG, PNG, or WebP images · 5 MB each</span>
+                      <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={(event) => {
+                        setFileError(referenceFiles.add(event.target.files).error);
+                        event.target.value = '';
+                      }} />
+                    </label>
+                    {referenceFiles.files.length > 0 && (
+                      <ul className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5">
+                        {referenceFiles.files.map((item) => (
+                          <li key={item.url} className="relative min-w-0">
+                            <img src={item.url} alt={item.file.name} className="aspect-square w-full rounded-md border border-border object-cover" />
+                            <button type="button" aria-label={`Remove ${item.file.name}`} onClick={() => referenceFiles.remove(item)} className="absolute right-1 top-1 rounded bg-bg/90 px-2 py-1 text-xs text-text">Remove</button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {fileError && <p role="alert" className="mt-2 text-sm font-medium text-error">{fileError}</p>}
+                  </div>
+                  <TextInput name="notes" label="Describe what you want" as="textarea" rows={4} maxLength={1000} showCount value={form.notes} onChange={setField('notes')} />
+                </section>
+
+                <section className={cardCls} aria-labelledby="custom-delivery-heading">
+                  <h2 id="custom-delivery-heading" className="text-lg font-semibold text-text">Delivery</h2>
+                  <SelectInput className="min-w-0" label="Delivery type" value={form.deliveryType} onChange={(deliveryType) => setForm((current) => ({ ...current, deliveryType }))} options={DELIVERY_OPTIONS} size="md" />
+                </section>
+
+                <section className="min-w-0 space-y-2 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-price-heading" aria-live="polite">
+                  <h2 id="custom-price-heading" className="text-lg font-semibold text-text">Price summary</h2>
+                  <div className="flex justify-between gap-3 text-sm text-muted">
+                    <span className="min-w-0">Price × {qty || 0}</span>
+                    <span className="shrink-0 tabular-nums">{money(originalPrice * qty)}</span>
+                  </div>
+                  {saving > 0 && (
+                    <div className="flex justify-between gap-3 text-sm text-muted">
+                      <span>Discount</span>
+                      <span className="tabular-nums">− {money(saving)}</span>
+                    </div>
+                  )}
+                  {extras.lines.map((item) => (
+                    <div key={item.id} className="flex justify-between gap-3 text-sm text-muted">
+                      <span className="min-w-0 break-words">
+                        {item.label}
+                        {item.type === 'perUnit' && item.measure ? ` (${item.measure} ${item.unit})` : ''} × {qty || 0}
+                      </span>
+                      <span className="shrink-0 tabular-nums">{money(item.total)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between gap-3 text-sm text-muted">
+                    <span>Delivery</span>
+                    <span className="tabular-nums">{deliveryLoading ? 'Calculating…' : money(deliveryCharge)}</span>
+                  </div>
+                  <div className="flex justify-between gap-3 border-t border-border pt-3 font-semibold text-text">
+                    <span>Total</span>
+                    <span className="tabular-nums">{money(total)}</span>
+                  </div>
+                  <p className="text-xs text-muted">Paid in advance. Final price confirmed by our team.</p>
+                  {deliveryError && <p role="alert" className="text-sm font-medium text-error">{deliveryError}</p>}
+                </section>
+              </div>
+            </div>
+
+            {/* ---------- 3. account (guests) ---------- */}
+            {!profile && (
+              <div {...paneProps(2)}>
+                <section className={cardCls} aria-labelledby="custom-account-heading">
+                  <h2 id="custom-account-heading" className="text-lg font-semibold text-text">Create or sign in to your account</h2>
+                  <GoogleButton onClick={continueGoogle} disabled={busy} />
+                  <OrDivider />
+                  <div className="min-w-0 rounded-md border border-border bg-surface-alt px-3 py-2 text-sm">
+                    <span className="text-muted">Email: </span>
+                    <span className="break-all font-medium text-text">{form.customerEmail}</span>
+                  </div>
+                  <PasswordField value={password} onChange={(event) => { setPassword(event.target.value); clearError('password'); }} error={errors.password} autoComplete="new-password" />
+                  <p className="flex justify-between gap-3 text-sm font-semibold text-text">
+                    <span>Total</span>
+                    <span className="tabular-nums">{money(total)}</span>
+                  </p>
+                </section>
+              </div>
             )}
-            {fileError && <p role="alert" className="mt-2 text-sm text-error">{fileError}</p>}
           </div>
-          <TextInput name="notes" label="Describe what you want" as="textarea" rows={4} maxLength={1000} showCount value={form.notes} onChange={setField('notes')} hint="Tell us about colors, sizes, placement, or other details." />
-        </section>
+        </div>
 
-        <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-customer-heading">
-          <h2 id="custom-customer-heading" className="text-lg font-semibold text-text">Your details</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <TextInput name="customerName" label="Name" required autoComplete="name" value={form.customerName} onChange={setField('customerName')} error={errors.customerName} maxLength={128} />
-            <TextInput name="customerPhone" label="Phone" required type="tel" autoComplete="tel" value={form.customerPhone} onChange={setField('customerPhone')} error={errors.customerPhone} maxLength={20} />
-            <TextInput name="customerEmail" label="Email" required={!profile} type="email" autoComplete="email" value={form.customerEmail} onChange={setField('customerEmail')} error={errors.customerEmail} maxLength={320} />
-            <TextInput name="city" label="City" required autoComplete="address-level2" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} />
-            <TextInput name="address" className="sm:col-span-2" label="Address" required as="textarea" rows={2} inputClassName="resize-none" autoComplete="street-address" value={form.address} onChange={setField('address')} error={errors.address} maxLength={500} />
+        {(placeError || submitError) && <p role="alert" className="mt-4 text-sm font-medium text-error">{placeError || submitError}</p>}
+
+        {/* fixed to the bottom of the screen on phones */}
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-bg/95 p-3 backdrop-blur sm:static sm:z-auto sm:mt-4 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+          <div className="flex min-w-0 gap-2">
+            {idx > 0 && (
+              <button
+                type="button"
+                onClick={() => goTo(idx - 1)}
+                disabled={busy}
+                aria-label="Back"
+                className="grid h-12 w-12 shrink-0 place-items-center rounded-md border border-border text-text transition hover:border-accent disabled:opacity-50"
+              >
+                <ChevronLeft size={20} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={blocked}
+              className="h-12 min-w-0 flex-1 truncate rounded-md bg-accent px-4 font-semibold tabular-nums text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {primaryLabel}
+            </button>
           </div>
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-delivery-heading">
-          <h2 id="custom-delivery-heading" className="text-lg font-semibold text-text">Delivery</h2>
-          <SelectInput className="min-w-0" label="Delivery type" value={form.deliveryType} onChange={(deliveryType) => setForm((current) => ({ ...current, deliveryType }))} options={DELIVERY_OPTIONS} size="md" />
-        </section>
-
-        <p className="rounded-lg border border-border bg-surface-alt p-4 text-sm text-muted">
-          Customized orders are paid in advance. After you place this request our team will contact you (for example on WhatsApp) to confirm the details and agree how to pay online.
-        </p>
-
-        <section className="space-y-2 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-price-heading">
-          <h2 id="custom-price-heading" className="text-lg font-semibold text-text">Price summary</h2>
-          <div className="flex justify-between gap-3 text-sm text-muted"><span>Starting price × {quantity}</span><span>{money(basePrice * (Number(quantity) || 0))}</span></div>
-          {selectedOptions.map((option) => <div key={option.id} className="flex justify-between gap-3 text-sm text-muted"><span>{option.label} × {quantity}</span><span>{money(option.price * (Number(quantity) || 0))}</span></div>)}
-          <div className="flex justify-between gap-3 text-sm text-muted"><span>Delivery</span><span>{deliveryLoading ? 'Calculating…' : money(deliveryCharge)}</span></div>
-          <div className="flex justify-between gap-3 border-t border-border pt-3 font-semibold text-text"><span>Total</span><span>{money(total)}</span></div>
-          <p className="text-xs text-muted">Final price confirmed by our team</p>
-          {deliveryError && <p role="alert" className="text-sm text-error">{deliveryError}</p>}
-        </section>
-
-        {!profile && step === 'password' && (
-          <section className="space-y-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
-            <h2 className="text-lg font-semibold text-text">Create or access your account</h2>
-            <PasswordField value={password} onChange={(event) => setPassword(event.target.value)} error={errors.password} autoComplete="new-password" />
-            <button type="button" onClick={() => { setStep('details'); setErrors({}); }} className="text-sm font-medium text-accent hover:underline">Edit details</button>
-          </section>
-        )}
-
-        {(placeError || submitError) && <p role="alert" className="text-sm text-error">{placeError || submitError}</p>}
-        <button type="submit" disabled={busy || deliveryLoading || Boolean(deliveryError)} className="h-12 w-full rounded-md bg-accent px-5 font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60">
-          {busy ? 'Sending request…' : 'Send customization request'}
-        </button>
+        </div>
       </form>
     </div>
   );

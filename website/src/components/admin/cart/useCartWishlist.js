@@ -4,6 +4,7 @@ import { useAppSelector } from '../../../store/slices/hooks';
 import cartService from '../../../lib/appwrite/cart';
 import wishlistService from '../../../lib/appwrite/wishlist';
 import productService from '../../../lib/appwrite/product';
+import { isProductOutOfStock } from '../../../lib/productStock';
 import { toneVar } from '../../../ui/graphs/utils';
 import { entityColorStep } from '../../../lib/entityColors';
 import { money } from '../orders/orderMeta';
@@ -24,8 +25,11 @@ const daysSince = (iso) => (iso ? Math.max(0, (Date.now() - new Date(iso).getTim
 //   ok | low | short (cart wants more than is left) | out | removed (product row is gone)
 export function stockOf(product, qty = 0) {
   if (!product) return { key: 'removed', label: 'Removed', tone: entityColorStep('stockStatus', 'removed') };
+  if (product.isCustom === true) {
+    return { key: 'ok', label: 'Made to order', tone: entityColorStep('stockStatus', 'in') };
+  }
   const remaining = product.remaining == null ? null : Number(product.remaining);
-  if (product.status === 'outOfStock' || (remaining != null && remaining <= 0)) {
+  if (isProductOutOfStock(product)) {
     return { key: 'out', label: 'Out of stock', tone: entityColorStep('stockStatus', 'out') };
   }
   if (remaining != null && qty > remaining) return { key: 'short', label: `Only ${remaining} left`, tone: entityColorStep('stockStatus', 'short') };

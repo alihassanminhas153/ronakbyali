@@ -37,6 +37,7 @@ import useEntered from '../../../ui/custom/motion/useEntered';
 import { formatMoney } from '../../../components/admin/users/userFields';
 import { paidAmountForOrder } from '../../../lib/orderMath';
 import { normalizeStatus } from '../../../lib/appwrite/order';
+import { isProductOutOfStock } from '../../../lib/productStock';
 import { getEffectivePricing } from '../../../lib/saleMath';
 import { selectSalesList } from '../../../store/slices/saleSlice';
 import usePanelAccess from '../../../lib/layout/usePanelAccess';
@@ -252,7 +253,7 @@ function OverviewView({ me }) {
       },
       wish: {
         total: wishProducts.length,
-        out: wishProducts.filter((p) => p.status === 'outOfStock').length,
+        out: wishProducts.filter(isProductOutOfStock).length,
       },
     };
   }, [orders, myReviews, wishProducts]);

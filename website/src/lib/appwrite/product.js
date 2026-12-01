@@ -67,8 +67,8 @@ export class ProductService {
     // Fills the calculated columns so the admin form only enters the basics:
     //   price           = originalPrice minus discountPercentage (if not given)
     //   priceFormat     = "Rs 2,500" (if not given)
-    //   remaining       = totalAvailable - sold
-    //   status          = inStock / outOfStock from `remaining`
+    //   remaining       = totalAvailable - sold for stock-tracked products
+    //   status          = inStock for custom products; otherwise from `remaining`
     prepareProductData(data = {}) {
         const out = { ...data };
         const original = Number(out.originalPrice) || 0;
@@ -79,7 +79,10 @@ export class ProductService {
         }
         if (!out.priceFormat) out.priceFormat = this.formatPrice(out.price);
 
-        if (out.totalAvailable != null && out.totalAvailable !== '') {
+        if (out.isCustom === true) {
+            out.remaining = 0;
+            out.status = PRODUCT_STATUS.IN_STOCK;
+        } else if (out.totalAvailable != null && out.totalAvailable !== '') {
             out.sold = Number(out.sold) || 0;
             out.remaining = Math.max(0, Number(out.totalAvailable) - out.sold);
             out.status = out.remaining > 0 ? PRODUCT_STATUS.IN_STOCK : PRODUCT_STATUS.OUT_OF_STOCK;

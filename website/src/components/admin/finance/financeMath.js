@@ -128,8 +128,9 @@ export function buildFinance({ orders = [], products = [], carts = [], wishlists
   const pipelineValue = sum(pipeline, (o) => num(o.total));
 
   /* ---------- inventory ---------- */
-  const inStock = products.filter((p) => num(p.remaining) > 0);
-  const outOfStock = products.filter((p) => !(num(p.remaining) > 0));
+  const stockProducts = products.filter((p) => p.isCustom !== true);
+  const inStock = stockProducts.filter((p) => num(p.remaining) > 0);
+  const outOfStock = stockProducts.filter((p) => !(num(p.remaining) > 0));
   const stockCost = sum(inStock, (p) => num(p.remaining) * num(p.costPrice));
   const stockRetail = sum(inStock, (p) => num(p.remaining) * getEffectivePricing(p, sales).price);
 

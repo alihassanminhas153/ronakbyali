@@ -44,6 +44,7 @@ import SelectInput from '../../../ui/custom/input/SelectInput';
 import { formatMoney } from '../../../components/user/profile/profileMeta';
 import { entityColorStep, toneColor } from '../../../lib/entityColors';
 import { getEffectivePricing } from '../../../lib/saleMath';
+import { isProductOutOfStock } from '../../../lib/productStock';
 import { selectSalesList } from '../../../store/slices/saleSlice';
 import { useDesignAddToCart } from '../../../components/shop/DesignChooser';
 
@@ -81,10 +82,7 @@ function useTimeAgo(date) {
   return `${Math.floor(sec / 3600)}h ago`;
 }
 
-const isOut = (p) => {
-  const remaining = p.remaining == null ? null : Number(p.remaining);
-  return p.status === 'outOfStock' || (remaining != null && remaining <= 0);
-};
+const isOut = isProductOutOfStock;
 const isSale = (p, sales) => {
   const pricing = getEffectivePricing(p, sales);
   return pricing.originalPrice > pricing.price;

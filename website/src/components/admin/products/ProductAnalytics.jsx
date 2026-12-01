@@ -30,8 +30,9 @@ export function CreationCharts({ rows }) {
 }
 
 export function StockTab({ rows }) {
-  const out = rows.filter((r) => r.status === 'outOfStock' || !(Number(r.remaining) > 0));
-  const low = rows
+  const stockRows = rows.filter((row) => row.isCustom !== true);
+  const out = stockRows.filter((r) => r.status === 'outOfStock' || !(Number(r.remaining) > 0));
+  const low = stockRows
     .filter((r) => Number(r.remaining) > 0)
     .sort((a, b) => a.remaining - b.remaining)
     .slice(0, 8)
@@ -39,17 +40,17 @@ export function StockTab({ rows }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Total units" value={sum(rows, 'totalAvailable')} format={(n) => compact(n)} icon={Boxes} tone={1} delay={0} />
-        <StatTile label="Units sold" value={sum(rows, 'sold')} format={(n) => compact(n)} icon={ShoppingBag} tone={7} delay={50} />
-        <StatTile label="Units left" value={sum(rows, 'remaining')} format={(n) => compact(n)} icon={PackageCheck} tone={2} delay={100} />
-        <StatTile label="Out of stock" value={out.length} hint={`of ${rows.length} products`} icon={PackageX} tone={4} delay={150} />
+        <StatTile label="Total units" value={sum(stockRows, 'totalAvailable')} format={(n) => compact(n)} icon={Boxes} tone={1} delay={0} />
+        <StatTile label="Units sold" value={sum(stockRows, 'sold')} format={(n) => compact(n)} icon={ShoppingBag} tone={7} delay={50} />
+        <StatTile label="Units left" value={sum(stockRows, 'remaining')} format={(n) => compact(n)} icon={PackageCheck} tone={2} delay={100} />
+        <StatTile label="Out of stock" value={out.length} hint={`of ${stockRows.length} products`} icon={PackageX} tone={4} delay={150} />
       </div>
       <div className={grid}>
         <ChartCard title="Stock status" subtitle="Products in and out of stock" icon={PieChart} tone={2}>
           <Donut
             centerLabel="products"
             data={[
-              { label: 'In stock', value: rows.length - out.length, color: 'var(--accent-tone-2)' },
+              { label: 'In stock', value: stockRows.length - out.length, color: 'var(--accent-tone-2)' },
               { label: 'Out of stock', value: out.length, color: 'var(--accent-tone-4)' },
             ]}
           />

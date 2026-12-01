@@ -64,6 +64,7 @@ import {
 } from "../../../store/slices/cartSlice";
 import { useDesignChooser } from "../../../components/shop/DesignChooser";
 import { hasDesigns } from "../../../lib/designPicks";
+import { isColorAttribute, isCssColor, parseProductAttributes } from "../../../lib/productAttributes";
 import {
   toggleWishlist,
   selectIsWished,
@@ -446,7 +447,7 @@ function Gallery({ product }) {
     <section
       aria-label={`${product.name} photos`}
       onKeyDown={onKeyDown}
-      className="flex w-full min-w-0 max-w-full flex-col gap-2 lg:sticky lg:top-6 lg:self-start"
+      className="flex w-full min-w-0 max-w-full flex-col gap-2 lg:sticky lg:top-20 lg:self-start"
     >
       <div className="group relative aspect-[4/5] w-full max-w-full overflow-hidden rounded-2xl border border-border bg-surface-alt shadow-soft [contain:layout_paint]">
         <div
@@ -1067,7 +1068,7 @@ function ProductRating({ product, summary }) {
   const rating = Number(summary ? summary.average : product.ratingAverage) || 0;
 
   return (
-    <div className="mb-2 inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 self-start rounded-full border border-border bg-surface px-3.5 py-1.5 shadow-soft">
+    <div className="inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 self-start rounded-full border border-border bg-surface px-3.5 py-1.5 shadow-soft">
       <StarRating
         rating={rating}
         label={count ? `${rating.toFixed(1)} out of 5 stars` : "No ratings yet"}
@@ -1090,42 +1091,32 @@ function ProductRating({ product, summary }) {
 /* Extra details (size, color, ...) set by the admin, highlighted      */
 /* ------------------------------------------------------------------ */
 
-function parseProductAttributes(raw) {
-  let list = raw;
-  if (typeof raw === "string") {
-    try { list = JSON.parse(raw || "[]"); } catch { list = []; }
-  }
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((item) => ({
-      name: String(item?.name ?? "").trim(),
-      values: String(item?.value ?? "").split(",").map((v) => v.trim()).filter(Boolean),
-    }))
-    .filter((item) => item.name && item.values.length);
-}
-
-const isColorAttribute = (name) => /^(colou?rs?)$/i.test(name);
-const isCssColor = (value) => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("color", value);
-
 function ProductAttributes({ product }) {
   const items = parseProductAttributes(product.extraAttributes);
   if (!items.length) return null;
   return (
-    <section className="mt-4 min-w-0 rounded-2xl border border-accent/30 bg-accent-soft p-3.5 sm:p-4" aria-label="Product options">
-      <dl className="m-0 space-y-3.5">
+    <section className="mt-4 min-w-0 rounded-2xl border border-accent/30 bg-accent-soft p-3 sm:p-3.5" aria-label="Product options">
+      <dl className="m-0 space-y-2.5">
         {items.map(({ name, values }) => (
           <div key={name} className="min-w-0">
-            <dt className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">{name}</dt>
-            <dd className="m-0 mt-1.5 flex min-w-0 flex-wrap gap-2">
+            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">{name}</dt>
+            <dd className="m-0 mt-1 flex min-w-0 flex-wrap gap-1.5">
               {values.map((value) => (
                 <span
                   key={value}
-                  className="inline-flex min-w-11 max-w-full items-center justify-center gap-2 break-words rounded-lg border border-accent/60 bg-surface px-3.5 py-1.5 text-sm font-semibold text-text shadow-soft"
+                  title={value}
+                  aria-label={`${name}: ${value}`}
+                  className="inline-flex min-w-8 max-w-full items-center justify-center gap-1.5 break-words rounded-md border border-accent/50 bg-surface px-2 py-1 text-[11px] font-semibold text-text transition-colors hover:border-accent"
                 >
-                  {isColorAttribute(name) && isCssColor(value) && (
-                    <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full border border-border" style={{ backgroundColor: value }} />
+                  {isColorAttribute(name) && (
+                    <>
+                      <span aria-hidden="true" className="size-3.5 shrink-0 rounded-sm border border-border" style={{ backgroundColor: isCssColor(value) ? value : "#9ca3af" }} />
+                      <span className="sr-only">{value}</span>
+                    </>
                   )}
-                  {value}
+                  {!isColorAttribute(name) && (/size/i.test(name) || /^(extra small|small|medium|large|extra large|double extra large)/i.test(value))
+                    ? (value.match(/\(([^)]+)\)/)?.[1] || value)
+                    : (!isColorAttribute(name) ? value : null)}
                 </span>
               ))}
             </dd>
@@ -1333,11 +1324,8 @@ function Details({ product, ratingSummary }) {
 
   return (
     <section className="flex min-w-0 flex-col">
-      <ProductRating product={product} summary={ratingSummary} />
-      <div className="flex items-start justify-between gap-3">
-        <h1 className="min-w-0 break-words font-display text-3xl font-bold leading-tight text-text [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">
-          {product.name}
-        </h1>
+      <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <ProductRating product={product} summary={ratingSummary} />
         <div className="relative flex shrink-0 gap-2" ref={shareMenuRef}>
           <button
             type="button"
@@ -1444,6 +1432,9 @@ function Details({ product, ratingSummary }) {
           )}
         </div>
       </div>
+      <h1 className="w-full min-w-0 max-w-full break-words font-display text-3xl font-bold leading-tight text-text [overflow-wrap:anywhere] sm:text-4xl lg:text-5xl">
+        {product.name}
+      </h1>
       <span className="sr-only" aria-live="polite">
         {copied === "product-link" ? "Product link copied." : copyError ? "Could not copy the product link." : ""}
       </span>
@@ -1896,7 +1887,13 @@ function DeliveryInfo({ product }) {
   const sold = Number(product.sold) || 0;
 
   const rows = [
-    has(product.deliveryTime) && { Icon: Clock, label: "Delivery time", value: String(product.deliveryTime) },
+    has(product.deliveryTime) && {
+      Icon: Clock,
+      label: "Delivery time",
+      value: /^\d+$/.test(String(product.deliveryTime))
+        ? `${product.deliveryTime} ${Number(product.deliveryTime) === 1 ? "day" : "days"}`
+        : String(product.deliveryTime),
+    },
     has(product.deliveryFrom) && { Icon: Package, label: "Ships from", value: String(product.deliveryFrom) },
     charges != null && Number.isFinite(charges) && {
       Icon: Truck,

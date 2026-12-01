@@ -3,6 +3,8 @@ import { Client, ID, Permission, Query, Role, TablesDB } from 'appwrite';
 import { optimizeImage } from '../imageOptimizer';
 import { getEffectivePricing } from '../saleMath';
 import { getDeliveryChargesForLines } from '../orderDelivery';
+import { parseCustomOptions, priceCustomSelection } from '../customPricing';
+import { parseProductAttributes } from '../productAttributes';
 import orderService, { DELIVERY_TYPES } from './order';
 import productService from './product';
 
@@ -41,18 +43,21 @@ export class CustomOrderService {
     }
 
     parseOptions(product) {
-        return parseJsonArray(product?.customOptions)
-            .filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string')
-            .map((option) => ({ id: option.id, label: option.label, price: Number(option.price) || 0 }));
+        return parseCustomOptions(product?.customOptions);
     }
 
     parseSelections(order) {
         return parseJsonArray(order?.customSelections)
             .filter((selection) => selection && typeof selection.id === 'string' && typeof selection.label === 'string')
-            .map((selection) => ({ id: selection.id, label: selection.label, price: Number(selection.price) || 0 }));
+            .map((selection) => ({
+                ...selection,
+                id: selection.id,
+                label: selection.label,
+                price: Number(selection.price) || 0,
+            }));
     }
 
-    priceSelection(product, selectedIds, quantity, sales = []) {
+    priceSelection(product, selectedIds, quantity, sales = [], form = {}) {
         this.lastError = null;
         const options = this.parseOptions(product);
         const ids = [...new Set(Array.isArray(selectedIds) ? selectedIds : [])];
@@ -63,20 +68,74 @@ export class CustomOrderService {
         if (selections.some((option) => !option)) {
             return this._fail('One of the selected customizations is no longer available.');
         }
-        const count = Number(quantity);
+        const attributeSelections = [];
+        for (const attribute of parseProductAttributes(product?.extraAttributes)) {
+            const raw = form.customAttributes?.[attribute.name];
+            const values = Array.isArray(raw)
+                ? raw
+                : (typeof raw === 'string' ? [{ value: raw, quantity: Number(quantity) }] : []);
+            const clean = [];
+            for (const item of values) {
+                const value = String(item?.value || '').trim();
+                const countForValue = Number(item?.quantity);
+                if (!attribute.values.includes(value) || !Number.isInteger(countForValue) || countForValue < 1 || countForValue > 50) {
+                    return this._fail(`Choose a valid ${attribute.name.toLowerCase()} and quantity.`);
+                }
+                if (clean.some((selection) => selection.value === value)) {
+                    return this._fail(`Choose each ${attribute.name.toLowerCase()} only once.`);
+                }
+                clean.push({ value, quantity: countForValue });
+            }
+            if (!clean.length) return this._fail(`Choose at least one ${attribute.name.toLowerCase()}.`);
+            attributeSelections.push({
+                name: attribute.name,
+                values: clean,
+                total: clean.reduce((sum, item) => sum + item.quantity, 0),
+            });
+        }
+        const primaryAttribute = attributeSelections.find((attribute) => /^size$/i.test(attribute.name)) || attributeSelections[0];
+        const count = Number(primaryAttribute?.total ?? quantity);
         if (!Number.isInteger(count) || count < 1 || count > 50) {
             return this._fail('Choose a quantity between 1 and 50.');
+        }
+        if (attributeSelections.some((attribute) => attribute.total !== count)) {
+            return this._fail('The quantities for each product option must add up to the same total.');
         }
         const basePrice = Number(getEffectivePricing(product, sales).price);
         if (!Number.isFinite(basePrice) || basePrice < 0) return this._fail('This product does not have a valid price.');
 
-        const optionUnit = selections.reduce((sum, option) => sum + option.price, 0);
+        const customPricing = priceCustomSelection({
+            options,
+            selectedIds: ids,
+            entries: form.customEntries || {},
+            quantity: count,
+        });
+        if (customPricing.missing.length) return this._fail('Enter a valid size or amount for each selected customization.');
+        const pricedSelections = customPricing.lines.map((line) => ({
+            ...line,
+            price: line.each,
+            quantity: count,
+        }));
+        attributeSelections.forEach(({ name, values }) => {
+            values.forEach(({ value, quantity: selectedQuantity }) => {
+                pricedSelections.push({
+                    id: `attribute:${name}:${value}`,
+                    label: `${name}: ${value} × ${selectedQuantity}`,
+                    type: 'attribute',
+                    value,
+                    quantity: selectedQuantity,
+                    price: 0,
+                });
+            });
+        });
+        const optionUnit = customPricing.perItem;
         const unit = basePrice + optionUnit;
         return {
             unit,
-            optionsTotal: optionUnit * count,
+            optionsTotal: customPricing.total,
             subtotal: unit * count,
-            selections,
+            selections: pricedSelections,
+            quantity: count,
         };
     }
 
@@ -111,7 +170,7 @@ export class CustomOrderService {
         try {
             if (!profile?.$id) return this._fail('Please sign in to send a customization request.');
             if (!product?.$id || product.isCustom !== true) return this._fail('This product is not available for customization.');
-            const pricing = this.priceSelection(product, selectedIds, quantity, sales);
+            const pricing = this.priceSelection(product, selectedIds, quantity, sales, form);
             if (!pricing) return false;
             const deliveryType = form.deliveryType || 'regular';
             if (!DELIVERY_TYPES.includes(deliveryType)) return this._fail('Choose a valid delivery option.');
@@ -126,7 +185,7 @@ export class CustomOrderService {
             });
             if (error) return this._fail(error);
 
-            const lines = [{ product, quantity: Number(quantity) }];
+            const lines = [{ product, quantity: pricing.quantity }];
             const deliveryCharges = await getDeliveryChargesForLines(lines, pricing.subtotal);
             if (deliveryCharges === false || !Number.isFinite(Number(deliveryCharges))) {
                 return this._fail('Could not calculate delivery charges. Please try again.');
@@ -144,7 +203,7 @@ export class CustomOrderService {
                     productId: product.$id,
                     name: product.name,
                     price: pricing.unit,
-                    quantity: Number(quantity),
+                    quantity: pricing.quantity,
                     fileId: product.imageIds?.[0] || null,
                 }],
                 form: {
@@ -177,7 +236,7 @@ export class CustomOrderService {
                     customerPhone: details.customerPhone,
                     productId: product.$id,
                     productName: product.name,
-                    quantity: Number(quantity),
+                    quantity: pricing.quantity,
                     selections: JSON.stringify(pricing.selections),
                     customerNote: String(form.notes || '').trim().slice(0, 1000) || null,
                     referenceFileIds: fileIds,
