@@ -44,6 +44,7 @@ const optionDraft = () => ({
 });
 const optionId = () => globalThis.crypto?.randomUUID?.() || `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const rs = (n) => `Rs ${(Number(n) || 0).toLocaleString('en-PK')}`;
+const sizeDraft = () => ({ id: optionId(), label: '', width: '', height: '', priceDifference: '' });
 
 /* ---------- optional extra details (size, color, ...) ---------- */
 
@@ -74,6 +75,7 @@ const PRICING_TYPE_OPTIONS = [
   { value: 'fixed', label: 'Fixed price' },
   { value: 'perUnit', label: 'Price per unit' },
   { value: 'text', label: 'Customer text' },
+  { value: 'design', label: 'Custom design (reference required)' },
 ];
 const suggestionsFor = (name) => {
   const key = String(name || '').trim().toLowerCase();
@@ -82,10 +84,24 @@ const suggestionsFor = (name) => {
 const cssColor = (value) => typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', String(value || ''));
 const sameValue = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 const cleanValue = (v) => String(v || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
-const attrRow = () => ({ id: optionId(), preset: '', customName: '', values: [], draft: '' });
+const attrRow = () => ({
+  id: optionId(),
+  preset: '',
+  customName: '',
+  values: [],
+  draft: '',
+  sizeConfigured: false,
+  standardSize: { label: 'Standard', width: '', height: '' },
+  sizeOptions: [],
+});
 const attrName = (row) => String(row.preset === ATTR_CUSTOM ? row.customName : row.preset).trim();
 // chosen values plus whatever is still typed in the value box
 const attrValues = (row) => {
+  if (row.sizeConfigured && /^size$/i.test(attrName(row))) {
+    return [row.standardSize?.label, ...(row.sizeOptions || []).map((option) => option.label)]
+      .map(cleanValue)
+      .filter(Boolean);
+  }
   const out = [];
   [...row.values, ...String(row.draft || '').split(',')].map(cleanValue).filter(Boolean).forEach((v) => {
     if (!out.some((x) => sameValue(x, v))) out.push(v);
@@ -104,12 +120,51 @@ const parseAttributes = (raw) => {
       const name = String(item.name).trim();
       const preset = ATTRIBUTE_PRESETS.find((p) => p.toLowerCase() === name.toLowerCase());
       const values = String(item.value).split(',').map(cleanValue).filter(Boolean);
-      return { id: optionId(), preset: preset || ATTR_CUSTOM, customName: preset ? '' : name, values, draft: '' };
+      const sizeConfigured = /^size$/i.test(name) && item.standardSize && Array.isArray(item.sizeOptions);
+      return {
+        ...attrRow(),
+        preset: preset || ATTR_CUSTOM,
+        customName: preset ? '' : name,
+        values,
+        sizeConfigured: Boolean(sizeConfigured),
+        standardSize: sizeConfigured
+          ? {
+              label: cleanValue(item.standardSize.label) || 'Standard',
+              width: item.standardSize.width == null ? '' : String(item.standardSize.width),
+              height: item.standardSize.height == null ? '' : String(item.standardSize.height),
+            }
+          : { label: 'Standard', width: '', height: '' },
+        sizeOptions: sizeConfigured
+          ? item.sizeOptions.map((option) => ({
+              ...sizeDraft(),
+              label: cleanValue(option.label),
+              width: option.width == null ? '' : String(option.width),
+              height: option.height == null ? '' : String(option.height),
+              priceDifference: option.priceDifference == null ? '' : String(option.priceDifference),
+            }))
+          : [],
+      };
     });
 };
 // Saved as JSON text in the optional `extraAttributes` column: [{ "name": "Size", "value": "Small (S), Medium (M)" }]
 const serializeAttributes = (rows) => JSON.stringify(
-  rows.map((row) => ({ name: attrName(row), value: attrValues(row).join(', ') })).filter((row) => row.name && row.value)
+  rows.map((row) => {
+    const attribute = { name: attrName(row), value: attrValues(row).join(', ') };
+    if (row.sizeConfigured && /^size$/i.test(attribute.name)) {
+      attribute.standardSize = {
+        label: cleanValue(row.standardSize.label),
+        width: Number(row.standardSize.width),
+        height: Number(row.standardSize.height),
+      };
+      attribute.sizeOptions = row.sizeOptions.map((option) => ({
+        label: cleanValue(option.label),
+        width: Number(option.width),
+        height: Number(option.height),
+        priceDifference: Number(option.priceDifference) || 0,
+      }));
+    }
+    return attribute;
+  }).filter((row) => row.name && row.value)
 );
 // Rows with nothing chosen and nothing typed are ignored; half-filled rows are errors.
 const validateAttributes = (rows) => {
@@ -125,6 +180,32 @@ const validateAttributes = (rows) => {
     else if (seen.has(name.toLowerCase())) found.name = 'This name is already used.';
     if (!values.length) found.value = 'Choose or type at least one value.';
     else if (values.join(', ').length > 400) found.value = 'Too many values. Remove some.';
+    if (row.sizeConfigured && /^size$/i.test(name)) {
+      const standard = row.standardSize || {};
+      if (!cleanValue(standard.label)) found.size = 'Enter a standard size label.';
+      if (!(Number(standard.width) > 0 && Number(standard.width) <= 100000)
+        || !(Number(standard.height) > 0 && Number(standard.height) <= 100000)) {
+        found.size = 'Enter standard dimensions from 0.01 to 100,000 inches.';
+      }
+      const seenSizes = new Set([cleanValue(standard.label).toLowerCase()]);
+      row.sizeOptions.forEach((option) => {
+        const label = cleanValue(option.label);
+        const area = Number(option.width) * Number(option.height);
+        if (!label || seenSizes.has(label.toLowerCase())) found.size = 'Enter a unique label for every size.';
+        if (!(Number(option.width) > 0 && Number(option.width) <= 100000)
+          || !(Number(option.height) > 0 && Number(option.height) <= 100000)) {
+          found.size = 'Enter width and height from 0.01 to 100,000 inches for every size.';
+        }
+        if (option.priceDifference === '' || !Number.isFinite(Number(option.priceDifference))
+          || Number(option.priceDifference) < 0 || Number(option.priceDifference) > 1000000) {
+          found.size = 'Enter a price difference of Rs 0 or more for every size.';
+        }
+        if (area <= Number(standard.width) * Number(standard.height) && Number(option.priceDifference) !== 0) {
+          found.size = 'Sizes no larger than Standard must have a Rs 0 price difference.';
+        }
+        if (label) seenSizes.add(label.toLowerCase());
+      });
+    }
     if (name) seen.add(name.toLowerCase());
     if (Object.keys(found).length) errors[row.id] = found;
   });
@@ -591,6 +672,40 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
     onClearError(id);
   };
+  const updateSizeOption = (row, id, patch) => {
+    update(row.id, {
+      sizeOptions: row.sizeOptions.map((option) => {
+        if (option.id !== id) return option;
+        const next = { ...option, ...patch };
+        if (patch.width !== undefined || patch.height !== undefined) {
+          const nextArea = Number(next.width) * Number(next.height);
+          const standardArea = Number(row.standardSize.width) * Number(row.standardSize.height);
+          if (nextArea <= standardArea) next.priceDifference = '0';
+        }
+        return next;
+      }),
+    });
+  };
+  const configureSizes = (row) => {
+    const sizeOptions = row.values
+      .filter((value) => !sameValue(value, 'Standard'))
+      .map((label) => ({ ...sizeDraft(), label }));
+    update(row.id, {
+      sizeConfigured: true,
+      standardSize: { label: 'Standard', width: '', height: '' },
+      sizeOptions,
+    });
+  };
+  const updateStandardSize = (row, patch) => {
+    const standardSize = { ...row.standardSize, ...patch };
+    const standardArea = Number(standardSize.width) * Number(standardSize.height);
+    const sizeOptions = row.sizeOptions.map((option) => (
+      Number(option.width) * Number(option.height) <= standardArea
+        ? { ...option, priceDifference: '0' }
+        : option
+    ));
+    update(row.id, { standardSize, sizeOptions });
+  };
   const toggle = (row, value) => {
     const has = row.values.some((v) => sameValue(v, value));
     update(row.id, { values: has ? row.values.filter((v) => !sameValue(v, value)) : [...row.values, value] });
@@ -606,7 +721,7 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
     <div className="min-w-0 space-y-3">
       {rows.map((row) => {
         const err = errors[row.id] || {};
-        const hasError = Boolean(err.name || err.value);
+        const hasError = Boolean(err.name || err.value || err.size);
         const name = attrName(row);
         const nameOptions = ATTRIBUTE_NAME_OPTIONS.filter((option) => (
           !ATTRIBUTE_PRESETS.includes(option.value)
@@ -643,7 +758,21 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
                 <SelectInput
                   aria-label="Detail name"
                   value={row.preset}
-                  onChange={(preset) => update(row.id, { preset })}
+                  onChange={(preset) => {
+                    if (preset === 'Size' && !row.sizeConfigured) {
+                      const sizeOptions = row.values
+                        .filter((value) => !sameValue(value, 'Standard'))
+                        .map((label) => ({ ...sizeDraft(), label }));
+                      update(row.id, {
+                        preset,
+                        sizeConfigured: true,
+                        standardSize: { label: 'Standard', width: '', height: '' },
+                        sizeOptions,
+                      });
+                    } else {
+                      update(row.id, { preset });
+                    }
+                  }}
                   options={nameOptions}
                   placeholder="Choose a name…"
                   error={row.preset === ATTR_CUSTOM ? '' : err.name}
@@ -675,6 +804,120 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
               </button>
             </div>
 
+            {/^size$/i.test(name) && row.sizeConfigured ? (
+              <div className="space-y-3">
+                <div className="rounded-md border border-accent/30 bg-surface p-3">
+                  <p className="mb-2 text-xs font-semibold text-text">Standard size (included in the product price)</p>
+                  <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+                    <input
+                      aria-label="Standard size label"
+                      value={row.standardSize.label}
+                      maxLength={40}
+                      onChange={(event) => updateStandardSize(row, { label: event.target.value })}
+                      placeholder="Standard"
+                      className={`${inputCls(err.size)} h-10 min-w-0`}
+                    />
+                    <input
+                      aria-label="Standard size width in inches"
+                      type="number"
+                      min="0.01"
+                      max="100000"
+                      step="any"
+                      value={row.standardSize.width}
+                      onChange={(event) => updateStandardSize(row, { width: normalizeNumberInput(event.target.value) })}
+                      placeholder="Width (in)"
+                      className={`${inputCls(err.size)} h-10 min-w-0`}
+                    />
+                    <input
+                      aria-label="Standard size height in inches"
+                      type="number"
+                      min="0.01"
+                      max="100000"
+                      step="any"
+                      value={row.standardSize.height}
+                      onChange={(event) => updateStandardSize(row, { height: normalizeNumberInput(event.target.value) })}
+                      placeholder="Height (in)"
+                      className={`${inputCls(err.size)} h-10 min-w-0`}
+                    />
+                  </div>
+                </div>
+                {row.sizeOptions.map((option) => {
+                  const larger = Number(option.width) * Number(option.height)
+                    > Number(row.standardSize.width) * Number(row.standardSize.height);
+                  return (
+                    <div key={option.id} className="grid min-w-0 grid-cols-1 gap-2 rounded-md border border-border bg-bg p-3 sm:grid-cols-2">
+                      <input
+                        aria-label="Size option label"
+                        value={option.label}
+                        maxLength={40}
+                        onChange={(event) => updateSizeOption(row, option.id, { label: event.target.value })}
+                        placeholder="e.g. Medium (M)"
+                        className={`${inputCls(err.size)} h-10 min-w-0`}
+                      />
+                      <div className="flex min-w-0 gap-2">
+                        <input
+                          aria-label={`${option.label || 'Size'} width in inches`}
+                          type="number"
+                          min="0.01"
+                          max="100000"
+                          step="any"
+                          value={option.width}
+                          onChange={(event) => updateSizeOption(row, option.id, { width: normalizeNumberInput(event.target.value) })}
+                          placeholder="Width (in)"
+                          className={`${inputCls(err.size)} h-10 min-w-0`}
+                        />
+                        <input
+                          aria-label={`${option.label || 'Size'} height in inches`}
+                          type="number"
+                          min="0.01"
+                          max="100000"
+                          step="any"
+                          value={option.height}
+                          onChange={(event) => updateSizeOption(row, option.id, { height: normalizeNumberInput(event.target.value) })}
+                          placeholder="Height (in)"
+                          className={`${inputCls(err.size)} h-10 min-w-0`}
+                        />
+                      </div>
+                      <div className="flex min-w-0 items-center gap-2 sm:col-span-2">
+                        <label className="min-w-0 flex-1 text-xs font-medium text-muted">
+                          Price difference above Standard (Rs)
+                          <input
+                            aria-label={`${option.label || 'Size'} price difference`}
+                            type="number"
+                            min="0"
+                            max="1000000"
+                            step="any"
+                            value={larger ? option.priceDifference : '0'}
+                            disabled={!larger}
+                            onChange={(event) => updateSizeOption(row, option.id, { priceDifference: normalizeNumberInput(event.target.value) })}
+                            placeholder="0"
+                            className={`${inputCls(err.size)} mt-1 h-10 disabled:cursor-not-allowed disabled:opacity-60`}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          aria-label={`Remove size ${option.label || ''}`}
+                          onClick={() => update(row.id, { sizeOptions: row.sizeOptions.filter((item) => item.id !== option.id) })}
+                          className="grid size-10 shrink-0 place-items-center rounded-md border border-border text-muted transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error"
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => update(row.id, { sizeOptions: [...row.sizeOptions, sizeDraft()] })}
+                  className="w-full rounded-md border border-dashed border-border px-3 py-2 text-sm font-medium text-muted transition-colors hover:border-accent hover:text-accent"
+                >
+                  Add a size
+                </button>
+                <p className="text-xs text-muted">The Standard price is included. Smaller or equal areas add no cost; larger sizes use the price difference you set.</p>
+                {err.size && <p role="alert" className="text-xs font-medium text-error">{err.size}</p>}
+              </div>
+            ) : (
+            <>
             {(suggestions.length > 0 || extra.length > 0) && (
               <div className="flex min-w-0 flex-wrap gap-1.5">
                 {suggestions.map((s) => chip(s, row.values.some((v) => sameValue(v, s)), () => toggle(row, s)))}
@@ -704,6 +947,13 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
               </div>
               {err.value && <p className="mt-1 text-xs font-medium text-error">{err.value}</p>}
             </div>
+            {/size/i.test(name) && (
+              <button type="button" onClick={() => configureSizes(row)} className="text-left text-xs font-medium text-accent underline underline-offset-2">
+                Configure standard and custom sizes
+              </button>
+            )}
+            </>
+            )}
           </div>
         );
       })}
@@ -1642,7 +1892,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
     if (customOptions.some((item) => item.id !== skipId && item.label.trim().toLowerCase() === label.toLowerCase())) {
       return { label: 'Customization names must be unique.' };
     }
-    if (!['fixed', 'perUnit', 'text'].includes(type)) return { type: 'Choose a valid customization type.' };
+    if (!['fixed', 'perUnit', 'text', 'design'].includes(type)) return { type: 'Choose a valid customization type.' };
     if (!Number.isFinite(price) || price < 0 || price > 1000000) {
       return { price: 'Enter a price from Rs 0 to Rs 1,000,000.' };
     }
@@ -1804,6 +2054,11 @@ export default function ProductForm({ open, product, categories = [], groups = [
     if (copying) return;
     const formForValidation = customMode ? { ...form, totalAvailable: '0', sold: '0' } : { ...form, isCustom: false };
     const found = validate(formForValidation);
+    if (customMode) {
+      const basePrice = form.price === '' ? autoPrice(form) : Number(form.price);
+      if (!(Number(form.originalPrice) > 0)) found.originalPrice = 'Set a standard product price greater than Rs 0.';
+      if (!(basePrice > 0)) found.price = 'The standard product price must be greater than Rs 0.';
+    }
     const attrCheck = validateAttributes(extraAttributes);
     if (attrCheck.message) found.extraAttributes = attrCheck.message;
     setAttrErrors(attrCheck.errors);
@@ -1928,7 +2183,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
           id: o.id,
           label: o.label,
           price: Number(o.price) || 0,
-          type: o.type === 'text' ? 'text' : o.type === 'perUnit' ? 'perUnit' : 'fixed',
+          type: o.type === 'text' ? 'text' : o.type === 'perUnit' ? 'perUnit' : o.type === 'design' ? 'design' : 'fixed',
           unit: o.type === 'perUnit' ? o.unit : '',
           chargeBeyondStandard: Boolean(o.chargeBeyondStandard),
           standardWidth: Number(o.standardWidth) || 0,
@@ -2297,7 +2552,7 @@ export default function ProductForm({ open, product, categories = [], groups = [
                           setOptionEdit({
                             label: option.label,
                             price: String(option.price),
-                            type: option.type === 'text' ? 'text' : option.type === 'perUnit' ? 'perUnit' : 'fixed',
+                            type: option.type === 'text' ? 'text' : option.type === 'perUnit' ? 'perUnit' : option.type === 'design' ? 'design' : 'fixed',
                             unit: option.unit || 'sq inch',
                             chargeBeyondStandard: Boolean(option.chargeBeyondStandard),
                             standardWidth: option.standardWidth ? String(option.standardWidth) : '',

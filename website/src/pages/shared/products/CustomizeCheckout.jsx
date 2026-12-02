@@ -19,7 +19,7 @@ import { placeGuestCustomOrder } from '../../../store/slices/checkoutThunks';
 import { PATHS } from '../../../router/path';
 import { clearDraft, fillFromProfile, loadDraft, saveDraft, validateDetails } from '../../../lib/checkoutDraft';
 import { isAreaUnit, lengthUnitOf, MAX_CUSTOM_TEXT_LENGTH, parseCustomOptions, priceCustomSelection } from '../../../lib/customPricing';
-import { isColorAttribute, isCssColor, parseProductAttributes } from '../../../lib/productAttributes';
+import { describeSize, getSizePriceDifference, isColorAttribute, isCssColor, parseProductAttributes } from '../../../lib/productAttributes';
 import { clearPending, loadPending, savePending } from '../../../lib/pendingFiles';
 import { normalizeNumberInput } from '../../../lib/numberInput';
 import { generatePassword } from '../../../lib/generatePassword';
@@ -212,8 +212,8 @@ export default function CustomizeCheckout() {
       const next = { ...current };
       attributes.forEach((attr) => {
         const selected = valuesSelected(next, attr.name);
-        if (selected.length === 0 && attr.values.length === 1) {
-          next[attr.name] = [attr.values[0]];
+        if (selected.length === 0 && (attr.standardSize || attr.values.length === 1)) {
+          next[attr.name] = [attr.standardSize?.label || attr.values[0]];
           changed = true;
         } else if (typeof next[attr.name] === 'string') {
           next[attr.name] = selected;
@@ -246,6 +246,10 @@ export default function CustomizeCheckout() {
 
   /* live price */
   const primaryAttribute = attributes.find((attr) => /^size$/i.test(attr.name)) || attributes[0];
+  const sizeAttribute = attributes.find((attr) => /^size$/i.test(attr.name) && attr.standardSize);
+  const selectedSize = sizeAttribute ? valuesSelected(picks, sizeAttribute.name)[0] : '';
+  const sizeDifference = sizeAttribute ? getSizePriceDifference(sizeAttribute, selectedSize) : 0;
+  const sizeDimensions = sizeAttribute ? describeSize(sizeAttribute, selectedSize) : '';
   const attributeQuantity = primaryAttribute
     ? valuesSelected(picks, primaryAttribute.name).reduce(
       (sum, value) => sum + (Number(attributeCounts[primaryAttribute.name]?.[value]) || 0),
@@ -262,7 +266,7 @@ export default function CustomizeCheckout() {
   );
   const baseTotal = basePrice * qty;
   const saving = Math.max(0, (originalPrice - basePrice) * qty);
-  const subtotal = baseTotal + extras.total;
+  const subtotal = baseTotal + sizeDifference * qty + extras.total;
   const total = subtotal + deliveryCharge;
 
   useEffect(() => {
@@ -308,8 +312,10 @@ export default function CustomizeCheckout() {
     clearError(`entry:${id}`);
   };
   const togglePick = (name, value) => {
+    const attribute = attributes.find((item) => item.name === name);
     setPicks((current) => {
       const selected = valuesSelected(current, name);
+      if (attribute?.standardSize) return { ...current, [name]: selected[0] === value ? selected : [value] };
       const next = selected.includes(value)
         ? selected.filter((item) => item !== value)
         : [...selected, value];
@@ -319,7 +325,11 @@ export default function CustomizeCheckout() {
       ...current,
       [name]: {
         ...current[name],
-        ...(valuesSelected(picks, name).includes(value) ? {} : { [value]: current[name]?.[value] || '1' }),
+        ...(valuesSelected(picks, name).includes(value)
+          ? {}
+          : { [value]: attribute?.standardSize
+            ? String(valuesSelected(picks, name).reduce((sum, selected) => sum + (Number(current[name]?.[selected]) || 1), 0) || 1)
+            : current[name]?.[value] || '1' }),
       },
     }));
     clearError(`attr:${name}`);
@@ -376,6 +386,10 @@ export default function CustomizeCheckout() {
         found[`attr:${attr.name}`] = `Choose at least one ${attr.name.toLowerCase()}.`;
         return;
       }
+      if (attr.standardSize && selected.length !== 1) {
+        found[`attr:${attr.name}`] = 'Choose one size.';
+        return;
+      }
       const counts = selected.map((value) => Number(attributeCounts[attr.name]?.[value]));
       if (counts.some((count) => !Number.isInteger(count) || count < 1 || count > 50)) {
         found[`attr:${attr.name}`] = `Enter a quantity from 1 to 50 for every selected ${attr.name.toLowerCase()}.`;
@@ -385,6 +399,10 @@ export default function CustomizeCheckout() {
       }
     });
     if (options.length && !selectedIds.length) found.selectedIds = 'Choose at least one customization.';
+    const requiresReference = options.some((option) => selectedIds.includes(option.id) && option.type === 'design');
+    if (requiresReference && !referenceFiles.files.length) {
+      found.referenceFiles = 'Upload at least one reference image for your selected custom design.';
+    }
     extras.missing.forEach((id) => {
       const option = options.find((item) => item.id === id);
       found[`entry:${id}`] = option?.type === 'text'
@@ -397,7 +415,14 @@ export default function CustomizeCheckout() {
     } else if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
       found[`attr:${primaryAttribute?.name || attributes[0].name}`] = 'The total quantity must be between 1 and 50.';
     }
+    if (!(basePrice > 0)) found.price = 'This product needs a standard price greater than Rs 0 before it can be ordered.';
     return found;
+  };
+
+  const addReferenceFiles = (input) => {
+    const result = referenceFiles.add(input);
+    setFileError(result.error);
+    if (!result.error && input?.length) clearError('referenceFiles');
   };
 
   // sent inside `form` (the order thunks forward it untouched); customOrder.js re-prices everything from the product
@@ -692,7 +717,7 @@ export default function CustomizeCheckout() {
                     {productImage && <img src={productImage} alt="" className="hidden size-20 shrink-0 rounded-lg bg-surface-alt object-cover sm:block" />}
                     <div className="min-w-0 flex-1">
                       <h2 id="custom-product-summary" className="truncate text-lg font-semibold text-text">{product.name}</h2>
-                      <p className="text-sm text-muted">From {money(basePrice)} each</p>
+                      <p className="text-sm text-muted">Standard size: {money(basePrice)} each</p>
                     </div>
                     <p className="shrink-0 text-lg font-semibold tabular-nums text-text" aria-live="polite">{money(subtotal)}</p>
                   </div>
@@ -724,18 +749,22 @@ export default function CustomizeCheckout() {
                       return (
                         <div key={attr.name} data-field-error={error ? '' : undefined} tabIndex={error ? -1 : undefined} className={`min-w-0 rounded-lg ${error ? 'border border-error/60 bg-error/5 p-2' : ''}`}>
                           <p className={`mb-2 text-sm font-medium ${error ? 'text-error' : 'text-text'}`}>{attr.name}</p>
-                          <div className="flex min-w-0 flex-wrap gap-2" aria-label={attr.name}>
+                          <div
+                            className="flex min-w-0 flex-wrap gap-2"
+                            aria-label={attr.name}
+                            role={attr.standardSize ? 'radiogroup' : undefined}
+                          >
                             {attr.values.map((value) => {
                               const on = valuesSelected(picks, attr.name).includes(value);
                               return (
                                 <div key={value} className="flex min-w-0 items-center gap-2">
                                   <button
                                     type="button"
-                                    role="checkbox"
+                                    role={attr.standardSize ? 'radio' : 'checkbox'}
                                     aria-checked={on}
-                                    aria-label={`${value}${isColorAttribute(attr.name) ? '' : ` ${attr.name}`}`}
+                                    aria-label={`${value}${isColorAttribute(attr.name) ? '' : ` ${attr.name}`}${attr.standardSize && describeSize(attr, value) ? `, ${describeSize(attr, value)}` : ''}`}
                                     onClick={() => togglePick(attr.name, value)}
-                                    disabled={!on && totalSelected >= 50}
+                                    disabled={!on && !attr.standardSize && totalSelected >= 50}
                                     title={value}
                                     className={`inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                                       on ? 'border-accent bg-accent-soft text-accent' : 'border-border bg-bg text-text hover:border-accent/60'
@@ -743,7 +772,19 @@ export default function CustomizeCheckout() {
                                   >
                                     {isColorAttribute(attr.name) ? (
                                       <span aria-hidden="true" className="size-5 shrink-0 rounded-sm border border-black/20" style={{ backgroundColor: isCssColor(value) ? value : '#9ca3af' }} />
-                                    ) : <span className="truncate">{value}</span>}
+                                    ) : (
+                                      <span className="min-w-0 text-left">
+                                        <span className="block truncate">{value}</span>
+                                        {attr.standardSize && (
+                                          <span className="block text-[11px] font-normal text-muted">
+                                            {describeSize(attr, value)}
+                                            {getSizePriceDifference(attr, value) > 0
+                                              ? ` · +${money(getSizePriceDifference(attr, value))}`
+                                              : ' · Standard price'}
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
                                     {on && <Check size={14} aria-hidden="true" />}
                                   </button>
                                   {on && (
@@ -775,7 +816,7 @@ export default function CustomizeCheckout() {
                               );
                             })}
                           </div>
-                          {valuesSelected(picks, attr.name).length > 0 && attr.values.length > 1 && <span className="mt-2 block text-xs text-muted">Enter the quantity for each selected option.</span>}
+                          {valuesSelected(picks, attr.name).length > 0 && attr.values.length > 1 && <span className="mt-2 block text-xs text-muted">{attr.standardSize ? 'Choose a different size to replace the current one.' : 'Enter the quantity for each selected option.'}</span>}
                           {error && <p role="alert" className="mt-1.5 text-xs font-medium text-error">{error}</p>}
                         </div>
                       );
@@ -807,6 +848,9 @@ export default function CustomizeCheckout() {
                                 {perUnit ? `${money(option.price)} / ${option.unit}` : `+ ${money(option.price)}`}
                               </span>
                             </label>
+                            {checked && option.type === 'design' && (
+                              <p className="border-t border-border px-3 py-2 text-xs font-medium text-accent">A reference image is required to continue.</p>
+                            )}
                             {checked && option.type === 'text' && (
                               <div data-field-error={entryError ? '' : undefined} tabIndex={entryError ? -1 : undefined} className="min-w-0 space-y-1.5 border-t border-border px-3 pb-3 pt-2.5">
                                 <label className="block min-w-0">
@@ -913,21 +957,27 @@ export default function CustomizeCheckout() {
                     </p>
                   )}
 
-                  <div className="min-w-0">
-                    <span className="mb-2 block text-sm font-medium text-text">Reference images (optional)</span>
+                  <div
+                    className="min-w-0"
+                    data-field-error={errors.referenceFiles ? '' : undefined}
+                    tabIndex={errors.referenceFiles ? -1 : undefined}
+                  >
+                    <span className={`mb-2 block text-sm font-medium ${errors.referenceFiles ? 'text-error' : 'text-text'}`}>
+                      Reference images {options.some((option) => selectedIds.includes(option.id) && option.type === 'design') ? '(required)' : '(optional)'}
+                    </span>
                     <label
                       tabIndex={0}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.current?.click(); } }}
                       onDragOver={(event) => event.preventDefault()}
                       onDrop={(event) => {
                         event.preventDefault();
-                        setFileError(referenceFiles.add(event.dataTransfer.files).error);
+                        addReferenceFiles(event.dataTransfer.files);
                       }}
                       className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-bg p-4 text-center text-sm text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       <span>Choose or drop up to {MAX_FILES} JPG, PNG, or WebP images · 5 MB each</span>
                       <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={(event) => {
-                        setFileError(referenceFiles.add(event.target.files).error);
+                        addReferenceFiles(event.target.files);
                         event.target.value = '';
                       }} />
                     </label>
@@ -942,6 +992,7 @@ export default function CustomizeCheckout() {
                       </ul>
                     )}
                     {fileError && <p role="alert" className="mt-2 text-sm font-medium text-error">{fileError}</p>}
+                    {errors.referenceFiles && <p role="alert" className="mt-2 text-sm font-medium text-error">{errors.referenceFiles}</p>}
                   </div>
                   <TextInput name="notes" label="Describe what you want" as="textarea" rows={4} maxLength={1000} showCount value={form.notes} onChange={setField('notes')} />
                 </section>
@@ -954,9 +1005,15 @@ export default function CustomizeCheckout() {
                 <section className="min-w-0 space-y-2 rounded-xl border border-border bg-surface p-4 sm:p-5" aria-labelledby="custom-price-heading" aria-live="polite">
                   <h2 id="custom-price-heading" className="text-lg font-semibold text-text">Price summary</h2>
                   <div className="flex justify-between gap-3 text-sm text-muted">
-                    <span className="min-w-0">Price × {qty || 0}</span>
+                    <span className="min-w-0">Standard price × {qty || 0}</span>
                     <span className="shrink-0 tabular-nums">{money(originalPrice * qty)}</span>
                   </div>
+                  {sizeDifference > 0 && (
+                    <div className="flex justify-between gap-3 text-sm text-muted">
+                      <span className="min-w-0 break-words">{selectedSize}{sizeDimensions ? ` (${sizeDimensions})` : ''} size increase × {qty || 0}</span>
+                      <span className="shrink-0 tabular-nums">{money(sizeDifference * qty)}</span>
+                    </div>
+                  )}
                   {saving > 0 && (
                     <div className="flex justify-between gap-3 text-sm text-muted">
                       <span>Discount</span>
@@ -982,6 +1039,7 @@ export default function CustomizeCheckout() {
                     <span className="tabular-nums">{money(total)}</span>
                   </div>
                   <p className="text-xs text-muted">Paid in advance. Final price confirmed by our team.</p>
+                  {errors.price && <p role="alert" className="text-sm font-medium text-error">{errors.price}</p>}
                   {deliveryError && <p role="alert" className="text-sm font-medium text-error">{deliveryError}</p>}
                 </section>
               </div>

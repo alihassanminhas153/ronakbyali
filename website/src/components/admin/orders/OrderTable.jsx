@@ -4,6 +4,7 @@ import '../users/userScroll.css';
 
 import AppIcon from '../../../ui/custom/AppIcon';
 import { postOrderDetail } from '../../../store/slices/ordersSlice';
+import { normalizeStatus } from '../../../lib/appwrite/order';
 import { ConfirmationBadge, DeliveryChip, PaymentBadge, StatusBadge } from './OrderBadges';
 import { money, STATUS_META } from './orderMeta';
 
@@ -16,6 +17,32 @@ const COLUMNS = [
 
 const stop = (e) => e.stopPropagation(); // controls inside a clickable row must not open it
 const rise = (i) => ({ animationDelay: `${Math.min(i, 12) * 35}ms` });
+const TERMINAL_STATUS_CLASSES = {
+  delivered: { orderNumber: 'line-through decoration-lime-600 decoration-2 text-lime-600', icon: 'text-lime-600' },
+  cancelled: { orderNumber: 'line-through decoration-red-500 decoration-2 text-red-500', icon: 'text-red-500' },
+  returned: { orderNumber: 'line-through decoration-yellow-600 decoration-2 text-yellow-600', icon: 'text-yellow-600' },
+};
+const isTerminalStatus = (status) => ['delivered', 'cancelled', 'returned'].includes(status);
+
+function OrderIdentity({ order, status }) {
+  return (
+    <p className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold tabular-nums text-text">
+      <AppIcon name="single_box" tone={STATUS_META[status]?.tone || 1} className="size-5 shrink-0 object-contain" />
+      <span className={TERMINAL_STATUS_CLASSES[status]?.orderNumber || ''}>{order.orderNumber}</span>
+    </p>
+  );
+}
+
+function TerminalStatusIcon({ status }) {
+  const Icon = STATUS_META[status]?.icon;
+  if (!Icon) return null;
+  return (
+    <span role="img" aria-label={STATUS_META[status].label} title={STATUS_META[status].label} className={TERMINAL_STATUS_CLASSES[status]?.icon}>
+      <Icon size={20} aria-hidden="true" />
+    </span>
+  );
+}
+
 // Confirmation state + the "Send message" button (opens the message box on the page).
 function MessageActions({ order, onMessage }) {
   return (
@@ -106,66 +133,81 @@ function QuickUpdate({ orderId, orderNumber }) {
 }
 
 const OrderRow = memo(function OrderRow({ order, index, onView, onMessage }) {
-  const dim = ['cancelled', 'returned'].includes(order.status) ? 'opacity-60' : '';
-  const iconTone = STATUS_META[order.status]?.tone || 1;
+  const status = normalizeStatus(order.status);
+  const terminal = isTerminalStatus(status);
   return (
     <tr
       style={rise(index)}
       onClick={() => onView?.(order)}
       className="group/row animate-rise cursor-pointer transition-colors hover:bg-surface-alt/50"
     >
-      <td className={`px-4 py-3 ${dim}`}>
-        <p className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold tabular-nums text-text">
-          <AppIcon name="single_box" tone={iconTone} className="size-5 shrink-0 object-contain" />
-          {order.orderNumber}
-        </p>
-        {order.isCustom && <span className="mt-1 inline-flex rounded-full bg-accent-tone-6/10 px-2 py-0.5 text-[11px] font-medium text-accent-tone-6">Custom</span>}
-        <div className="mt-1"><DeliveryChip type={order.deliveryType} /></div>
-      </td>
-      <td className={`px-4 py-3 ${dim}`}>
-        <div className="flex flex-col items-start gap-1">
-          <PaymentBadge status={order.paymentStatus} />
-          <StatusBadge status={order.status} />
-        </div>
-        <p className="mt-1 text-xs tabular-nums text-muted">{money(order.total)}</p>
-      </td>
-      <td className="px-4 py-3" onClick={stop}><QuickUpdate orderId={order.$id} orderNumber={order.orderNumber} /></td>
-      <td className="cursor-default px-4 py-3" onClick={stop}>
-        <div className="flex justify-end"><MessageActions order={order} onMessage={onMessage} /></div>
-      </td>
+      {terminal ? (
+        <>
+          <td className="px-4 py-3"><OrderIdentity order={order} status={status} /></td>
+          <td colSpan={3} className="px-4 py-3">
+            <div className="flex justify-end"><TerminalStatusIcon status={status} /></div>
+          </td>
+        </>
+      ) : (
+        <>
+          <td className="px-4 py-3">
+            <OrderIdentity order={order} status={status} />
+            {order.isCustom && <span className="mt-1 inline-flex rounded-full bg-accent-tone-6/10 px-2 py-0.5 text-[11px] font-medium text-accent-tone-6">Custom</span>}
+            <div className="mt-1"><DeliveryChip type={order.deliveryType} /></div>
+          </td>
+          <td className="px-4 py-3">
+            <div className="flex flex-col items-start gap-1">
+              <PaymentBadge status={order.paymentStatus} />
+              <StatusBadge status={status} />
+            </div>
+            <p className="mt-1 text-xs tabular-nums text-muted">{money(order.total)}</p>
+          </td>
+          <td className="px-4 py-3" onClick={stop}><QuickUpdate orderId={order.$id} orderNumber={order.orderNumber} /></td>
+          <td className="cursor-default px-4 py-3" onClick={stop}>
+            <div className="flex justify-end"><MessageActions order={order} onMessage={onMessage} /></div>
+          </td>
+        </>
+      )}
     </tr>
   );
 });
 
 const OrderCard = memo(function OrderCard({ order, index, onView, onMessage }) {
-  const iconTone = STATUS_META[order.status]?.tone || 1;
+  const status = normalizeStatus(order.status);
+  const terminal = isTerminalStatus(status);
   return (
     <li
       style={rise(index)}
       onClick={() => onView?.(order)}
       className="group/row animate-rise cursor-pointer rounded-xl border border-border bg-surface p-4 shadow-soft transition-all hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-alt/30"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="flex items-center gap-2 text-sm font-semibold tabular-nums text-text">
-            <AppIcon name="single_box" tone={iconTone} className="size-5 shrink-0 object-contain" />
-            {order.orderNumber}
-          </p>
-          <div className="mt-1"><DeliveryChip type={order.deliveryType} /></div>
-          {order.isCustom && <span className="mt-1 inline-flex rounded-full bg-accent-tone-6/10 px-2 py-0.5 text-[11px] font-medium text-accent-tone-6">Custom</span>}
+      {terminal ? (
+        <div className="flex items-center justify-between gap-3">
+          <OrderIdentity order={order} status={status} />
+          <TerminalStatusIcon status={status} />
         </div>
-      </div>
-      <div className="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3">
-        <div className="flex min-w-0 flex-col items-start gap-1">
-          <PaymentBadge status={order.paymentStatus} />
-          <StatusBadge status={order.status} />
-          <p className="mt-1 text-xs tabular-nums text-muted">{money(order.total)}</p>
-        </div>
-        <div onClick={stop}><MessageActions order={order} onMessage={onMessage} /></div>
-      </div>
-      <div className="mt-3 border-t border-border pt-3">
-        <QuickUpdate orderId={order.$id} orderNumber={order.orderNumber} />
-      </div>
+      ) : (
+        <>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <OrderIdentity order={order} status={status} />
+              <div className="mt-1"><DeliveryChip type={order.deliveryType} /></div>
+              {order.isCustom && <span className="mt-1 inline-flex rounded-full bg-accent-tone-6/10 px-2 py-0.5 text-[11px] font-medium text-accent-tone-6">Custom</span>}
+            </div>
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3">
+            <div className="flex min-w-0 flex-col items-start gap-1">
+              <PaymentBadge status={order.paymentStatus} />
+              <StatusBadge status={status} />
+              <p className="mt-1 text-xs tabular-nums text-muted">{money(order.total)}</p>
+            </div>
+            <div onClick={stop}><MessageActions order={order} onMessage={onMessage} /></div>
+          </div>
+          <div className="mt-3 border-t border-border pt-3">
+            <QuickUpdate orderId={order.$id} orderNumber={order.orderNumber} />
+          </div>
+        </>
+      )}
     </li>
   );
 });

@@ -4,7 +4,7 @@ import { optimizeImage } from '../imageOptimizer';
 import { getEffectivePricing } from '../saleMath';
 import { getDeliveryChargesForLines } from '../orderDelivery';
 import { parseCustomOptions, priceCustomSelection } from '../customPricing';
-import { parseProductAttributes } from '../productAttributes';
+import { describeSize, getSizePriceDifference, parseProductAttributes } from '../productAttributes';
 import orderService, { DELIVERY_TYPES } from './order';
 import productService from './product';
 
@@ -69,7 +69,22 @@ export class CustomOrderService {
             return this._fail('One of the selected customizations is no longer available.');
         }
         const attributeSelections = [];
-        for (const attribute of parseProductAttributes(product?.extraAttributes)) {
+        const productAttributes = parseProductAttributes(product?.extraAttributes);
+        const configuredSize = productAttributes.find((attribute) => /^size$/i.test(attribute.name) && attribute.standardSize);
+        if (configuredSize) {
+            const validDimension = (value) => Number.isFinite(value) && value > 0 && value <= 100000;
+            if (!validDimension(configuredSize.standardSize.width) || !validDimension(configuredSize.standardSize.height)
+                || configuredSize.sizeOptions.some((option) => (
+                    !validDimension(option.width)
+                    || !validDimension(option.height)
+                    || !Number.isFinite(option.priceDifference)
+                    || option.priceDifference < 0
+                    || option.priceDifference > 1000000
+                ))) {
+                return this._fail('This product has an invalid size configuration. Please contact the store.');
+            }
+        }
+        for (const attribute of productAttributes) {
             const raw = form.customAttributes?.[attribute.name];
             const values = Array.isArray(raw)
                 ? raw
@@ -85,6 +100,9 @@ export class CustomOrderService {
                     return this._fail(`Choose each ${attribute.name.toLowerCase()} only once.`);
                 }
                 clean.push({ value, quantity: countForValue });
+            }
+            if (attribute.standardSize && clean.length !== 1) {
+                return this._fail('Choose exactly one product size.');
             }
             if (!clean.length) return this._fail(`Choose at least one ${attribute.name.toLowerCase()}.`);
             attributeSelections.push({
@@ -102,7 +120,7 @@ export class CustomOrderService {
             return this._fail('The quantities for each product option must add up to the same total.');
         }
         const basePrice = Number(getEffectivePricing(product, sales).price);
-        if (!Number.isFinite(basePrice) || basePrice < 0) return this._fail('This product does not have a valid price.');
+        if (!Number.isFinite(basePrice) || basePrice <= 0) return this._fail('This product does not have a valid standard price.');
 
         const customPricing = priceCustomSelection({
             options,
@@ -116,23 +134,30 @@ export class CustomOrderService {
             price: line.each,
             quantity: count,
         }));
+        let sizeIncrease = 0;
         attributeSelections.forEach(({ name, values }) => {
+            const attribute = productAttributes.find((item) => item.name === name);
             values.forEach(({ value, quantity: selectedQuantity }) => {
+                const difference = /^size$/i.test(name) ? getSizePriceDifference(attribute, value) : 0;
+                const dimensions = /^size$/i.test(name) ? describeSize(attribute, value) : '';
+                sizeIncrease += difference;
                 pricedSelections.push({
                     id: `attribute:${name}:${value}`,
-                    label: `${name}: ${value} × ${selectedQuantity}`,
+                    label: `${name}: ${value}${dimensions ? ` (${dimensions})` : ''} × ${selectedQuantity}`,
                     type: 'attribute',
                     value,
                     quantity: selectedQuantity,
-                    price: 0,
+                    price: difference,
+                    ...(dimensions ? { dimensions, sizeDifference: difference } : {}),
                 });
             });
         });
         const optionUnit = customPricing.perItem;
-        const unit = basePrice + optionUnit;
+        const unit = basePrice + optionUnit + sizeIncrease;
         return {
             unit,
             optionsTotal: customPricing.total,
+            sizeIncrease,
             subtotal: unit * count,
             selections: pricedSelections,
             quantity: count,
@@ -172,6 +197,12 @@ export class CustomOrderService {
             if (!product?.$id || product.isCustom !== true) return this._fail('This product is not available for customization.');
             const pricing = this.priceSelection(product, selectedIds, quantity, sales, form);
             if (!pricing) return false;
+            const requiresReference = this.parseOptions(product).some((option) => (
+                selectedIds.includes(option.id) && option.type === 'design'
+            ));
+            if (requiresReference && !Array.from(files || []).length) {
+                return this._fail('Upload at least one reference image for the selected custom design.');
+            }
             const deliveryType = form.deliveryType || 'regular';
             if (!DELIVERY_TYPES.includes(deliveryType)) return this._fail('Choose a valid delivery option.');
 

@@ -83,7 +83,7 @@ export function ReadValue({ label, children, className = '' }) {
 }
 
 // Right-hand drawer with overlay, the same slide-in as ProductForm.
-export function DrawerShell({ open, onClose, title, subtitle, label, headerExtra, children, footer }) {
+export function DrawerShell({ open, onClose, title, subtitle, label, headerExtra, children, footer, widthClass = 'max-w-2xl' }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (!open) {
@@ -117,7 +117,7 @@ export function DrawerShell({ open, onClose, title, subtitle, label, headerExtra
         role="dialog"
         aria-modal="true"
         aria-label={label}
-        className={`absolute right-0 top-0 flex h-full w-full max-w-2xl flex-col border-l border-border bg-bg shadow-soft transition-transform duration-[350ms] ease-[cubic-bezier(0.22,0.8,0.2,1)] ${
+        className={`absolute right-0 top-0 flex h-full w-full ${widthClass} flex-col border-l border-border bg-bg shadow-soft transition-transform duration-[350ms] ease-[cubic-bezier(0.22,0.8,0.2,1)] ${
           shown ? 'translate-x-0' : 'translate-x-full'
         }`}
       >

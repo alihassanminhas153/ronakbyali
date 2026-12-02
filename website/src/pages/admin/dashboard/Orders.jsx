@@ -28,6 +28,7 @@ import {
   selectStaffStatus,
   selectStaffTotal,
   selectTrackerDetails,
+  normalizeStatus,
 } from '../../../store/slices/ordersSlice';
 import {
   DELIVERY_LABEL,
@@ -151,15 +152,22 @@ export default function Orders() {
 
   // The payment / delivery filters also apply to search results.
   const orders = useMemo(
-    () =>
-      rows.filter(
-        (o) =>
+    () => {
+      const active = [];
+      const terminal = [];
+      rows.forEach((o) => {
+        const matches =
           (!filters.paymentStatus || o.paymentStatus === filters.paymentStatus) &&
           (!filters.deliveryType || o.deliveryType === filters.deliveryType) &&
           (!filters.paymentMethod || o.paymentMethod === filters.paymentMethod) &&
           (filters.isCustom === null || Boolean(o.isCustom) === filters.isCustom) &&
-          (filters.isConfirmed === null || Boolean(o.isConfirmed) === filters.isConfirmed)
-      ),
+          (filters.isConfirmed === null || Boolean(o.isConfirmed) === filters.isConfirmed);
+        if (!matches) return;
+        if (['cancelled', 'returned'].includes(normalizeStatus(o.status))) terminal.push(o);
+        else active.push(o);
+      });
+      return [...active, ...terminal];
+    },
     [rows, filters]
   );
   const orderIds = useMemo(() => orders.map((order) => order.$id), [orders]);

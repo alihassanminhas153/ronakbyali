@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 
 // Custom calendar popover. value / onChange use 'YYYY-MM-DD' strings.
-//   <DatePicker value={date} onChange={setDate} max={todayKey} />
+//   <DatePicker value={date} onChange={setDate} min={firstDay} max={lastDay} />
 const pad = (n) => String(n).padStart(2, '0');
 const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parse = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 const WEEK = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
-export default function DatePicker({ value, onChange, max, error = false, clearable = false, placeholder = 'Pick a date', 'aria-label': ariaLabel }) {
+export default function DatePicker({ value, onChange, min, max, error = false, clearable = false, placeholder = 'Pick a date', 'aria-label': ariaLabel }) {
   const root = useRef(null);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(() => { const d = value ? parse(value) : new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
@@ -75,7 +75,7 @@ export default function DatePicker({ value, onChange, max, error = false, cleara
             if (!d) return <span key={`b${i}`} />;
             const k = key(d);
             const selected = k === value;
-            const disabled = max && k > max;
+            const disabled = (min && k < min) || (max && k > max);
             return (
               <button
                 key={k}
@@ -95,7 +95,14 @@ export default function DatePicker({ value, onChange, max, error = false, cleara
           {clearable && value ? (
             <button type="button" onClick={() => { onChange(''); setOpen(false); }} className="rounded-md px-2 py-1 text-muted transition-colors hover:bg-surface-alt hover:text-text">Clear</button>
           ) : <span />}
-          <button type="button" onClick={() => pick(new Date())} className="rounded-md px-2 py-1 font-medium text-accent-tone-1 transition-colors hover:bg-surface-alt">Today</button>
+          <button
+            type="button"
+            disabled={(min && todayKey < min) || (max && todayKey > max)}
+            onClick={() => pick(new Date())}
+            className="rounded-md px-2 py-1 font-medium text-accent-tone-1 transition-colors hover:bg-surface-alt disabled:opacity-30"
+          >
+            Today
+          </button>
           <button type="button" onClick={() => setOpen(false)} className="rounded-md px-2 py-1 text-muted transition-colors hover:bg-surface-alt hover:text-text">Close</button>
         </div>
       </div>

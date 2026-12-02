@@ -27,7 +27,7 @@ export const isAreaUnit = (unit) => /^sq\s/i.test(String(unit || '').trim());
 export const lengthUnitOf = (unit) => String(unit || '').trim().replace(/^sq\s+/i, '');
 
 export function normalizeOption(raw, index = 0) {
-  const type = ['perUnit', 'text'].includes(raw?.type) ? raw.type : 'fixed';
+  const type = ['perUnit', 'text', 'design'].includes(raw?.type) ? raw.type : 'fixed';
   const price = Number(raw?.price);
   const standardWidth = Number(raw?.standardWidth);
   const standardHeight = Number(raw?.standardHeight);
@@ -107,6 +107,7 @@ const money = (v) => `Rs ${Number(v || 0).toLocaleString('en-PK')}`;
 // one readable line for the order note
 export function describeLine(line) {
   if (line.type === 'text') return `${line.label}: "${line.text}" - ${money(line.each)} each`;
+  if (line.type === 'design') return `${line.label}: reference image required - ${money(line.each)} each`;
   if (line.type !== 'perUnit') return `${line.label}: + ${money(line.each)} each`;
   const entry = line.entry || {};
   const size = isAreaUnit(line.unit)
