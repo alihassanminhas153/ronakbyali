@@ -150,7 +150,10 @@ export default function CustomizeCheckout() {
   const [selectedIds, setSelectedIds] = useState(saved.draft?.selectedIds || []);
   const [quantity, setQuantity] = useState(saved.draft?.quantity || 1);
   const [entries, setEntries] = useState(saved.draft?.entries || {}); // option id -> size, amount, or customer text
-  const [picks, setPicks] = useState(saved.draft?.picks || {}); // attribute name -> selected values
+  const [picks, setPicks] = useState(() => ({
+    ...(saved.draft?.picks || {}),
+    ...(location.state?.initialPicks || {}),
+  })); // attribute name -> selected values
   const [attributeCounts, setAttributeCounts] = useState(saved.draft?.attributeCounts || {});
   const [step, setStep] = useState(saved.draft?.step ?? (location.state?.reopenCustomizeCheckout ? 1 : 0));
   const [moving, setMoving] = useState(false);

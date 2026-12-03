@@ -32,6 +32,7 @@ import { isSessionEnded, refreshProfile } from './authSlice';
 import { refreshMyProfile } from './userSlice';
 import { fetchCart, getDeliveryChargesForLines, getProductCheckoutPrice } from './cartSlice';
 import { getDesigns } from '../../lib/designPicks';
+import { describeSize, getSizePriceDifference, parseProductAttributes } from '../../lib/productAttributes';
 import { fetchWishlist } from './wishlistSlice';
 import { openLoginModal } from './uiSlice';
 import {
@@ -131,7 +132,9 @@ const linesToItems = (lines, paymentType = 'cod', sales = []) =>
   lines.map((l) => ({
     productId: l.productId,
     name: l.product?.name,
-    price: getProductCheckoutPrice(l.product, paymentType, sales),
+    price: l.unitPrice == null
+      ? getProductCheckoutPrice(l.product, paymentType, sales)
+      : Math.max(0, Number(l.unitPrice) || 0),
     quantity: l.quantity,
     fileId: lineImageId(l),
     variant: l.variant ?? null,
@@ -233,10 +236,33 @@ export const placeOrder = createAsyncThunk('orders/place', async (arg, { getStat
 });
 
 export const placeDirectOrder = createAsyncThunk('orders/placeDirect', async (arg, { getState, dispatch, rejectWithValue }) => {
-  const { product, quantity, form = {}, designs: designsArg } = stripToast(arg);
+  const { product, quantity, form = {}, designs: designsArg, attributeSelections = [] } = stripToast(arg);
   const state = getState();
   const profile = state.auth.profile;
   if (!profile) return needLogin(dispatch, rejectWithValue);
+  if (!product?.$id) return fail(rejectWithValue, 'Choose a valid product quantity.', arg);
+
+  const productAttributes = parseProductAttributes(product.extraAttributes);
+  const normalizedSelections = [];
+  const selectedNames = new Set();
+  for (const selection of Array.isArray(attributeSelections) ? attributeSelections : []) {
+    const attribute = productAttributes.find((item) => item.name === selection?.name);
+    const value = String(selection?.value || '');
+    if (!attribute || !attribute.values.includes(value) || selectedNames.has(attribute.name)) {
+      return fail(rejectWithValue, 'Choose valid product options.', arg);
+    }
+    selectedNames.add(attribute.name);
+    normalizedSelections.push({
+      attribute,
+      value,
+      label: `${attribute.name}: ${value}${describeSize(attribute, value) ? ` (${describeSize(attribute, value)})` : ''}`,
+    });
+  }
+  const selectedSize = normalizedSelections.find(({ attribute }) => attribute.standardSize);
+  const sizePriceDifference = selectedSize
+    ? getSizePriceDifference(selectedSize.attribute, selectedSize.value)
+    : 0;
+  const optionsVariant = normalizedSelections.map(({ label }) => label).join(' · ');
 
   // Products with designs: one line per chosen design. Name and image are re-read from the product.
   const productDesigns = getDesigns(product);
@@ -247,7 +273,13 @@ export const placeDirectOrder = createAsyncThunk('orders/placeDirect', async (ar
         const match = productDesigns.find((x) => x.id === (d?.designImageId ?? d?.imageId));
         const qty = Math.floor(Number(d?.quantity));
         return match && qty > 0
-          ? { productId: product.$id, product, quantity: qty, variant: match.name, designImageId: match.id }
+          ? {
+              productId: product.$id,
+              product,
+              quantity: qty,
+              variant: [match.name, optionsVariant].filter(Boolean).join(' · ') || null,
+              designImageId: match.id,
+            }
           : null;
       })
       .filter(Boolean);
@@ -255,7 +287,6 @@ export const placeDirectOrder = createAsyncThunk('orders/placeDirect', async (ar
   } else if (!product?.$id || !Number.isInteger(Number(quantity)) || Number(quantity) < 1) {
     return fail(rejectWithValue, 'Choose a valid product quantity.', arg);
   }
-  if (!product?.$id) return fail(rejectWithValue, 'Choose a valid product quantity.', arg);
   if (product.isCustom === true) return fail(rejectWithValue, 'Use the Customize form for this product.', arg);
   const paymentType = form.paymentType === 'advance' ? 'advance' : 'cod';
   const deliveryType = form.deliveryType || 'regular';
@@ -263,7 +294,20 @@ export const placeDirectOrder = createAsyncThunk('orders/placeDirect', async (ar
     return fail(rejectWithValue, 'Choose a valid delivery option.', arg);
   }
 
-  const lines = designLines || [{ productId: product.$id, product, quantity: Number(quantity) }];
+  const unitPrice = getProductCheckoutPrice(
+    product,
+    paymentType,
+    Object.values(state.sales.entities || {}),
+  ) + sizePriceDifference;
+  const lines = designLines
+    ? designLines.map((line) => ({ ...line, unitPrice }))
+    : [{
+        productId: product.$id,
+        product,
+        quantity: Number(quantity),
+        variant: optionsVariant || null,
+        unitPrice,
+      }];
   const problem = stockProblem(lines);
   if (problem) return fail(rejectWithValue, problem, arg);
 

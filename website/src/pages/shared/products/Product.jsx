@@ -64,7 +64,13 @@ import {
 } from "../../../store/slices/cartSlice";
 import { useDesignChooser } from "../../../components/shop/DesignChooser";
 import { hasDesigns } from "../../../lib/designPicks";
-import { isColorAttribute, isCssColor, parseProductAttributes } from "../../../lib/productAttributes";
+import {
+  describeSize,
+  getSizePriceDifference,
+  isColorAttribute,
+  isCssColor,
+  parseProductAttributes,
+} from "../../../lib/productAttributes";
 import {
   toggleWishlist,
   selectIsWished,
@@ -82,6 +88,7 @@ import useScrollLock from "../../../ui/custom/motion/useScrollLock";
 import useCopied from "../../../lib/useCopied";
 import ProductCard from "../../../components/shop/ProductCard";
 import ProductReviews from "../../../components/shop/reviews/ProductReviews";
+import Footer from "../../../components/home/Footer";
 import { setCanonical, setJsonLd, setMeta } from "../../../lib/seo";
 
 /* ------------------------------------------------------------------ */
@@ -346,6 +353,7 @@ export default function Product({ slug: slugProp }) {
         />
         {related.length > 0 && <Related items={related} />}
       </main>
+      <Footer />
     </>
   );
 }
@@ -1104,21 +1112,37 @@ const TAGS_VISIBLE = 8;
 const MORE_BTN =
   "inline-flex items-center gap-1 rounded-md border border-dashed border-accent/60 bg-surface px-2 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
-function AttributeRow({ name, values }) {
+const defaultAttributeSelections = (extraAttributes) => Object.fromEntries(
+  parseProductAttributes(extraAttributes)
+    .filter((attribute) => attribute.standardSize || attribute.values.length === 1)
+    .map((attribute) => [attribute.name, attribute.standardSize?.label || attribute.values[0]]),
+);
+
+function AttributeRow({ attribute, selectedValue, onSelect }) {
   const [all, setAll] = useState(false);
+  const { name, values } = attribute;
   const shown = all ? values : values.slice(0, ATTR_VALUES_VISIBLE);
   const hidden = values.length - ATTR_VALUES_VISIBLE;
   const color = isColorAttribute(name);
   return (
     <div className="min-w-0">
-      <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">{name}</dt>
+      <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+        {name}{values.length > 1 ? " · Choose one" : ""}
+      </dt>
       <dd className="m-0 mt-1 flex min-w-0 flex-wrap gap-1.5">
         {shown.map((value) => (
-          <span
+          <button
+            type="button"
             key={value}
             title={value}
             aria-label={`${name}: ${value}`}
-            className="inline-flex min-w-8 max-w-full items-center justify-center gap-1.5 break-words rounded-md border border-accent/50 bg-surface px-2 py-1 text-[11px] font-semibold text-text transition-colors hover:border-accent"
+            aria-pressed={selectedValue === value}
+            onClick={() => onSelect(name, value)}
+            className={`inline-flex min-w-8 max-w-full items-center justify-center gap-1.5 break-words rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+              selectedValue === value
+                ? "border-accent bg-accent text-on-accent"
+                : "border-accent/50 bg-surface text-text hover:border-accent"
+            }`}
           >
             {color && (
               <>
@@ -1126,10 +1150,16 @@ function AttributeRow({ name, values }) {
                 <span className="sr-only">{value}</span>
               </>
             )}
-            {!color && (/size/i.test(name) || /^(extra small|small|medium|large|extra large|double extra large)/i.test(value))
-              ? (value.match(/\(([^)]+)\)/)?.[1] || value)
-              : (!color ? value : null)}
-          </span>
+            {!color && (
+              <span>
+                {value}
+                {describeSize(attribute, value) && ` · ${describeSize(attribute, value)}`}
+              </span>
+            )}
+            {getSizePriceDifference(attribute, value) > 0 && (
+              <span className="whitespace-nowrap">+{money(getSizePriceDifference(attribute, value))}</span>
+            )}
+          </button>
         ))}
         {hidden > 0 && (
           <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all} className={MORE_BTN}>
@@ -1141,7 +1171,7 @@ function AttributeRow({ name, values }) {
   );
 }
 
-function ProductAttributes({ product }) {
+function ProductAttributes({ product, selectedAttributes, onSelectAttribute }) {
   const items = parseProductAttributes(product.extraAttributes);
   const [allRows, setAllRows] = useState(false);
   if (!items.length) return null;
@@ -1150,7 +1180,14 @@ function ProductAttributes({ product }) {
   return (
     <section className="mt-4 min-w-0 rounded-2xl border border-accent/30 bg-accent-soft p-3 sm:p-3.5" aria-label="Product options">
       <dl className="m-0 space-y-2.5">
-        {rows.map(({ name, values }) => <AttributeRow key={name} name={name} values={values} />)}
+        {rows.map((attribute) => (
+          <AttributeRow
+            key={attribute.name}
+            attribute={attribute}
+            selectedValue={selectedAttributes[attribute.name]}
+            onSelect={onSelectAttribute}
+          />
+        ))}
       </dl>
       {hiddenRows > 0 && (
         <button
@@ -1269,7 +1306,7 @@ function TimerBox({ value, label, size = "lg", seconds = false }) {
 }
 
 // size "lg": desktop card under the price. size "sm": mobile buy bar, where `lead` (price block) sits on the left.
-function SaleTimer({ sale, onExpire, size = "lg", lead = null, className = "" }) {
+function SaleTimer({ sale, onExpire, size = "lg", lead = null, discountLabel = null, className = "" }) {
   const endIso = getSaleWindow(sale).endsAt;
   const { end, days, hours, minutes, seconds } = useCountdown(endIso, onExpire);
   if (!Number.isFinite(end)) return null;
@@ -1285,16 +1322,48 @@ function SaleTimer({ sale, onExpire, size = "lg", lead = null, className = "" })
       :
     </span>
   );
+  const timer = (
+    <div className="flex items-end gap-1.5" role="timer" aria-label={label}>
+      {daysText && (
+        <span
+          className={`mr-0.5 whitespace-nowrap font-semibold leading-none tabular-nums text-muted ${
+            size === "lg" ? "text-xs" : "text-[10px]"
+          }`}
+        >
+          {daysText}
+        </span>
+      )}
+      <TimerBox value={hours} label="hrs" size={size} />
+      {colon}
+      <TimerBox value={minutes} label="min" size={size} />
+      {colon}
+      <TimerBox value={seconds} label="sec" size={size} seconds />
+    </div>
+  );
+
+  if (size === "sm" && lead) {
+    return (
+      <div className={`grid w-full grid-cols-[minmax(0,1fr)_auto] items-end gap-x-2 gap-y-1 rounded-xl border border-error/30 bg-error/5 px-2 py-2 ${className}`}>
+        <style>{SALE_TIMER_CSS}</style>
+        <div className="col-span-2 flex items-center justify-between gap-2">
+          {discountLabel}
+          <span className="text-[10px] font-bold uppercase tracking-wider text-error">Sale ends in</span>
+        </div>
+        <div className="min-w-0 self-end">{lead}</div>
+        {timer}
+      </div>
+    );
+  }
 
   return (
     <div
-      className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 rounded-xl border border-error/30 bg-error/5 ${
-        size === "lg" ? "p-3.5" : "px-3 py-2.5"
+      className={`flex items-center justify-between rounded-xl border border-error/30 bg-error/5 ${
+        size === "lg" ? "flex-wrap gap-x-3 gap-y-2.5 p-3.5" : "flex-nowrap gap-x-2 px-2 py-2"
       } ${className}`}
     >
       <style>{SALE_TIMER_CSS}</style>
       {lead ? (
-        <div className="min-w-[7.5rem] flex-1">{lead}</div>
+        <div className="min-w-0 flex-1">{lead}</div>
       ) : (
         <div className="min-w-0">
           <span className="flex items-center gap-1.5 text-sm font-semibold text-text">
@@ -1305,24 +1374,7 @@ function SaleTimer({ sale, onExpire, size = "lg", lead = null, className = "" })
         </div>
       )}
       <div className="ml-auto flex shrink-0 flex-col items-end gap-1.5">
-        {lead && <span className="text-[10px] font-bold uppercase tracking-wider text-error">Sale ends in</span>}
-        {/* items-baseline: the days text, the colons and the digits all share one text baseline */}
-        <div className="flex items-end gap-1.5" role="timer" aria-label={label}>
-          {daysText && (
-            <span
-              className={`mr-0.5 whitespace-nowrap font-semibold leading-none tabular-nums text-muted ${
-                size === "lg" ? "text-xs" : "text-[10px]"
-              }`}
-            >
-              {daysText}
-            </span>
-          )}
-          <TimerBox value={hours} label="hrs" size={size} />
-          {colon}
-          <TimerBox value={minutes} label="min" size={size} />
-          {colon}
-          <TimerBox value={seconds} label="sec" size={size} seconds />
-        </div>
+        {timer}
       </div>
     </div>
   );
@@ -1336,6 +1388,14 @@ function Details({ product, ratingSummary }) {
   const [, bumpPricing] = useState(0);
   const refreshPricing = useCallback(() => bumpPricing((n) => n + 1), []);
   const [qty, setQty] = useState(1);
+  const productAttributes = useMemo(
+    () => parseProductAttributes(product.extraAttributes),
+    [product.extraAttributes],
+  );
+  const [selectedAttributes, setSelectedAttributes] = useState(() => defaultAttributeSelections(product.extraAttributes));
+  useEffect(() => {
+    setSelectedAttributes(defaultAttributeSelections(product.extraAttributes));
+  }, [product.$id, product.extraAttributes]);
   const needsDesign = hasDesigns(product);
   const chooser = useDesignChooser();
   const [draftPicks, setDraftPicks] = useState([]);
@@ -1367,6 +1427,27 @@ function Details({ product, ratingSummary }) {
   const pricing = getEffectivePricing(product, sales);
   const price = pricing.price;
   const original = pricing.originalPrice;
+  const sizeAttribute = productAttributes.find((attribute) => attribute.standardSize);
+  const selectedSize = sizeAttribute ? selectedAttributes[sizeAttribute.name] : null;
+  const sizePriceDifference = selectedSize
+    ? getSizePriceDifference(sizeAttribute, selectedSize)
+    : 0;
+  const selectedOptionDetails = productAttributes
+    .filter((attribute) => selectedAttributes[attribute.name])
+    .map((attribute) => ({
+      name: attribute.name,
+      value: selectedAttributes[attribute.name],
+      displayValue: [
+        selectedAttributes[attribute.name],
+        describeSize(attribute, selectedAttributes[attribute.name]),
+      ].filter(Boolean).join(" · "),
+    }));
+  const totalPrice = (price + sizePriceDifference) * qty;
+  const totalOriginal = (original + sizePriceDifference) * qty;
+  const totalSavings = (original - price) * qty;
+  const displayPrice = qty === 1 && !pricing.sale && sizePriceDifference === 0
+    ? product.priceFormat || money(totalPrice)
+    : money(totalPrice);
   const hasDiscount = original > price;
   const percent = hasDiscount
     ? Math.round(pricing.discountPercentage || ((original - price) / original) * 100)
@@ -1450,7 +1531,13 @@ function Details({ product, ratingSummary }) {
   };
   const openCustomOrder = () => {
     if (!inStock) return;
-    navigate(PATHS.customize(product.slug));
+    navigate(PATHS.customize(product.slug), {
+      state: {
+        initialPicks: Object.fromEntries(
+          Object.entries(selectedAttributes).map(([name, value]) => [name, [value]]),
+        ),
+      },
+    });
   };
 
   const openCheckout = () => {
@@ -1508,6 +1595,11 @@ function Details({ product, ratingSummary }) {
     if (draft?.productId === product.$id) {
       setQty(Math.min(maxQty, Math.max(1, Number(draft.quantity) || 1)));
       if (Array.isArray(draft.designs)) setDraftPicks(draft.designs);
+      if (Array.isArray(draft.attributeSelections)) {
+        setSelectedAttributes(Object.fromEntries(
+          draft.attributeSelections.map(({ name, value }) => [name, value]),
+        ));
+      }
       if (reopenAfterSignin) saveDraft({ ...draft, reopenAfterSignin: false });
     }
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
@@ -1647,14 +1739,14 @@ function Details({ product, ratingSummary }) {
       {copyError && <p role="alert" className="mt-1 text-xs text-error">Could not copy the link. Please copy it from the address bar.</p>}
 
       {/* price */}
-      <div className="mt-2.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="mt-2.5 flex flex-wrap items-baseline gap-x-3 gap-y-1" aria-live="polite">
         <span className="text-3xl font-semibold tabular-nums text-text">
-          {pricing.sale ? money(price) : product.priceFormat || money(price)}
+          {displayPrice}
         </span>
         {hasDiscount && (
           <>
             <span className="text-lg tabular-nums text-muted line-through">
-              {money(original)}
+              {money(totalOriginal)}
             </span>
             <span className="rounded bg-accent px-2 py-0.5 text-sm font-semibold text-on-accent">
               {percent}% off
@@ -1669,9 +1761,10 @@ function Details({ product, ratingSummary }) {
       </div>
       {hasDiscount && (
         <p className="mt-1 text-sm text-muted">
-          You save {money(original - price)}
+          You save {money(totalSavings)}
         </p>
       )}
+      {qty > 1 && <p className="mt-1 text-xs text-muted">Total for {qty} items</p>}
       {/* on phones the timer lives in the fixed buy bar at the bottom */}
       {pricing.sale && (
         <SaleTimer sale={pricing.sale} onExpire={refreshPricing} className="mt-3 hidden md:flex" />
@@ -1699,7 +1792,11 @@ function Details({ product, ratingSummary }) {
       </p>
 
       {/* extra details: size, color, ... */}
-      <ProductAttributes product={product} />
+      <ProductAttributes
+        product={product}
+        selectedAttributes={selectedAttributes}
+        onSelectAttribute={(name, value) => setSelectedAttributes((current) => ({ ...current, [name]: value }))}
+      />
 
       {/* buy box */}
       {product.isCustom === true ? (
@@ -1773,7 +1870,7 @@ function Details({ product, ratingSummary }) {
         disabled={!inStock || qty > room}
         className="mt-3 hidden h-12 w-full rounded-md bg-accent px-6 font-semibold text-on-accent transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:block"
       >
-        {!inStock ? "Out of stock" : `Buy now · ${pricing.sale ? money(price) : product.priceFormat || money(price)}`}
+        {!inStock ? "Out of stock" : `Buy now · ${money(totalPrice)}`}
       </button>
       </>
       )}
@@ -1793,17 +1890,19 @@ function Details({ product, ratingSummary }) {
               sale={pricing.sale}
               onExpire={refreshPricing}
               size="sm"
+              discountLabel={hasDiscount && (
+                <span className="rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-on-accent">
+                  {percent}% off
+                </span>
+              )}
               lead={
-                <div className="min-w-0">
-                  <div className="truncate text-xl font-bold tabular-nums text-text">{money(price)}</div>
+                <div className="flex min-w-0 flex-col items-start">
                   {hasDiscount && (
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-                      <span className="tabular-nums text-muted line-through">{money(original)}</span>
-                      <span className="rounded bg-accent px-1.5 py-0.5 font-semibold leading-none text-on-accent">
-                        {percent}% off
-                      </span>
+                    <div className="mb-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+                      <span className="tabular-nums text-muted line-through">{money(totalOriginal)}</span>
                     </div>
                   )}
+                  <div className="truncate text-2xl font-bold tabular-nums text-text">{money(totalPrice)}</div>
                 </div>
               }
             />
@@ -1877,7 +1976,7 @@ function Details({ product, ratingSummary }) {
               ? (inStock ? "Customize" : "Out of stock")
               : !inStock
                 ? "Out of stock"
-                : `Buy now · ${pricing.sale ? money(price) : product.priceFormat || money(price)}`}
+                : `Buy now · ${money(totalPrice)}`}
           </button>
         </div>
       </div>
@@ -1962,6 +2061,8 @@ function Details({ product, ratingSummary }) {
         product={product}
         quantity={qty}
         designs={draftPicks}
+        attributeSelections={selectedOptionDetails}
+        sizePriceDifference={sizePriceDifference}
         account={account || authProfile}
       />
       {chooser.element}

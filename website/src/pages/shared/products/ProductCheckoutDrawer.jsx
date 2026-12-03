@@ -59,7 +59,18 @@ const initialForm = (account, product) => {
     : base;
 };
 
-export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced, product, quantity: quantityProp, account, designs: designsProp }) {
+export default function ProductCheckoutDrawer({
+  mounted,
+  open,
+  onClose,
+  onPlaced,
+  product,
+  quantity: quantityProp,
+  account,
+  designs: designsProp,
+  attributeSelections = [],
+  sizePriceDifference = 0,
+}) {
   const dispatch = useDispatch();
   const sales = useSelector(selectSalesList);
   const isGuest = !account;
@@ -97,9 +108,10 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, needsDesign]);
 
-  const checkoutUnitPrice = getProductCheckoutPrice(product, form.paymentType, sales);
+  const sizeIncrease = Math.max(0, Number(sizePriceDifference) || 0);
+  const checkoutUnitPrice = getProductCheckoutPrice(product, form.paymentType, sales) + sizeIncrease;
   const subtotal = checkoutUnitPrice * quantity;
-  const originalSubtotal = Math.max(Number(product.originalPrice) || 0, checkoutUnitPrice) * quantity;
+  const originalSubtotal = Math.max((Number(product.originalPrice) || 0) + sizeIncrease, checkoutUnitPrice) * quantity;
   const discountSavings = Math.max(0, originalSubtotal - subtotal);
   const delivery = deliveryCharge;
   const total = subtotal + delivery;
@@ -181,6 +193,7 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
     slug: product.slug,
     quantity,
     designs: picks,
+    attributeSelections,
     form,
     reopenAfterSignin,
     returnPath: `${window.location.pathname}${window.location.search}`,
@@ -200,7 +213,14 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
   /* Sign in / create the account, then place the order. The guest password is generated here. */
   const runGuestOrder = async (pw, generated) => {
     setSubmitting(true);
-    const result = await dispatch(placeGuestOrder({ product, quantity, form, password: pw, designs: designLines }));
+    const result = await dispatch(placeGuestOrder({
+      product,
+      quantity,
+      form,
+      password: pw,
+      designs: designLines,
+      attributeSelections,
+    }));
     setSubmitting(false);
 
     const ok = placeGuestOrder.fulfilled.match(result);
@@ -272,7 +292,14 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
 
     /* logged in: place the order */
     setSubmitting(true);
-    const result = await dispatch(placeDirectOrder({ product, quantity, form, designs: designLines, toast: true }));
+    const result = await dispatch(placeDirectOrder({
+      product,
+      quantity,
+      form,
+      designs: designLines,
+      attributeSelections,
+      toast: true,
+    }));
     setSubmitting(false);
     if (placeDirectOrder.fulfilled.match(result)) onPlaced(result.payload);
     else if (result.payload && result.payload !== LOGIN_REQUIRED) setServerError(String(result.payload));
@@ -387,12 +414,22 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
                       <DesignSummary picks={picks} onEdit={editDesigns} />
                     </dl>
                   )}
+                  {attributeSelections.length > 0 && (
+                    <dl className="divide-y divide-border border-y border-border text-sm">
+                      <div className="flex flex-wrap justify-between gap-2 py-2.5">
+                        <dt className="text-muted">Selected options</dt>
+                        <dd className="m-0 text-right font-medium text-text">
+                          {attributeSelections.map(({ name, displayValue }) => `${name}: ${displayValue}`).join(" · ")}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
 
                   <SectionCard id="checkout-payment-heading" title="Payment method">
                     <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Payment method">
                       {["cod", "advance"].map((method) => {
                         const selected = form.paymentType === method;
-                        const methodPrice = getProductCheckoutPrice(product, method, sales);
+                        const methodPrice = getProductCheckoutPrice(product, method, sales) + sizeIncrease;
                         return (
                           <label key={method} className={choiceClass(selected)}>
                             <input

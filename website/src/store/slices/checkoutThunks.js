@@ -29,7 +29,7 @@ const MIN_PASSWORD = 8; // Appwrite's minimum
 //                      (phone, city and address are saved on the profile by the order itself)
 // Then the order is created.
 export const placeGuestOrder = createAsyncThunk('checkout/placeGuest', async (arg, { dispatch, rejectWithValue, fulfillWithValue }) => {
-  const { product, quantity, form = {}, password, designs } = arg;
+  const { product, quantity, form = {}, password, designs, attributeSelections } = arg;
 
   // meta.accountCreated tells the form that THIS call created the account, so it
   // can show the generated password (also when a later step fails).
@@ -58,7 +58,14 @@ export const placeGuestOrder = createAsyncThunk('checkout/placeGuest', async (ar
     }
   }
 
-  const placed = await dispatch(placeDirectOrder({ product, quantity, designs, form: { ...form, customerEmail: email }, toast: true }));
+  const placed = await dispatch(placeDirectOrder({
+    product,
+    quantity,
+    designs,
+    attributeSelections,
+    form: { ...form, customerEmail: email },
+    toast: true,
+  }));
   if (!placeDirectOrder.fulfilled.match(placed)) {
     return fail(placed.payload || 'You are signed in, but the order could not be placed. Please try again.');
   }
@@ -226,7 +233,14 @@ const finish = async ({ dispatch, getState }) => {
 
   // 3. place the order
   clearDraft(); // taken before sending, so it can never be placed twice
-  const placed = await dispatch(placeDirectOrder({ product: fetched.payload, quantity: draft.quantity, designs, form, toast: true }));
+  const placed = await dispatch(placeDirectOrder({
+    product: fetched.payload,
+    quantity: draft.quantity,
+    designs,
+    attributeSelections: draft.attributeSelections,
+    form,
+    toast: true,
+  }));
   if (!placeDirectOrder.fulfilled.match(placed)) {
     saveDraft({ ...draft, form });
     return back;

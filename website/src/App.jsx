@@ -152,7 +152,7 @@ export default function App() {
   const dispatch = useDispatch();
   const profileId = useSelector((s) => s.auth.profile?.$id);
   const salesStatus = useSelector(selectSalesStatus);
-  const { pathname, search } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const [isNavigating, setIsNavigating] = useState(false);
   useScrollLock(isNavigating);
   const finishNavigation = useCallback(() => setIsNavigating(false), []);
@@ -223,8 +223,12 @@ export default function App() {
   }, [pathname]);
 
   useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    const frame = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pathname, search, hash]);
 
   // Restore the profile before route guards decide where to send the visitor.
   // (BlockedGate then loads the same account into the users slice, see useProfileSync.)

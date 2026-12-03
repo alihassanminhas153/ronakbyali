@@ -1091,6 +1091,9 @@ function AttributesField({ rows, onChange, errors, onClearError, listError }) {
                           <X size={15} aria-hidden="true" />
                         </button>
                       </div>
+                      <p className="col-span-full text-xs text-muted">
+                        {option.label || 'Size'} · {describeSize(sizeAttribute, option.label) || 'Dimensions not set'}
+                      </p>
                     </div>
                   );
                 })}
