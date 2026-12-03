@@ -19,6 +19,7 @@ import { Check, ImageOff, Minus, Pencil, Plus, X } from 'lucide-react';
 import productService from '../../lib/appwrite/product';
 import { getDesigns, hasDesigns, picksText, totalQty } from '../../lib/designPicks';
 import { addDesignsToCart } from '../../store/slices/cartSlice';
+import useScrollLock from '../../ui/custom/motion/useScrollLock';
 
 const MAX_EACH = 99;
 
@@ -135,6 +136,7 @@ function DesignCard({ design, count, canAdd, onChange }) {
 function Panel({ product, initialPicks, confirmLabel, onConfirm, onCancel }) {
   const designs = getDesigns(product);
   const limit = totalLimit(product);
+  useScrollLock(true);
   const [qty, setQty] = useState(() => {
     const valid = new Set(designs.map((d) => d.id));
     return Object.fromEntries(
@@ -166,12 +168,9 @@ function Panel({ product, initialPicks, confirmLabel, onConfirm, onCancel }) {
     dialogRef.current?.focus();
     const onKey = (e) => e.key === 'Escape' && onCancel();
     document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.cancelAnimationFrame(frame);
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
       opener?.focus?.();
     };
   }, [onCancel]);

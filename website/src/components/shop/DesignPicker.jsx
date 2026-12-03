@@ -6,6 +6,7 @@ import productService from '../../lib/appwrite/product';
 import { getEffectivePricing } from '../../lib/saleMath';
 import { selectSalesList } from '../../store/slices/saleSlice';
 import { MAX_PER_DESIGN, cleanPicks, getDesigns, picksTotal, validatePicks } from '../../lib/productDesigns';
+import useScrollLock from '../../ui/custom/motion/useScrollLock';
 
 const rs = (n) => `Rs ${Math.round(Number(n) || 0).toLocaleString('en-PK')}`;
 
@@ -25,6 +26,7 @@ export default function DesignPicker({ open, product, initial = [], onClose, onC
   const designs = useMemo(() => getDesigns(product), [product]);
   const [qty, setQty] = useState({});
   const [error, setError] = useState('');
+  useScrollLock(open);
 
   useEffect(() => {
     if (!open) return;
@@ -38,11 +40,8 @@ export default function DesignPicker({ open, product, initial = [], onClose, onC
     if (!open) return undefined;
     const onKey = (e) => e.key === 'Escape' && onClose?.();
     window.addEventListener('keydown', onKey);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = previous;
     };
   }, [open, onClose]);
 

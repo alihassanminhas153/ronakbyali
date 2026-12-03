@@ -5,8 +5,8 @@ import { PATHS } from "../router/path";
 export const BRAND = "Ronak By Ali";
 export const OWNER = "Ali Hassan Minhas";
 export const EMAIL = "ronakbyali@gmail.com";
-export const WHATSAPP_DIGITS = "923218854601"; // used in the wa.me link (no + or spaces)
-export const WHATSAPP_SHOWN = "+92 321 8854601";
+export const WHATSAPP_DIGITS = "923084269000"; // used in the wa.me link (no + or spaces)
+export const WHATSAPP_SHOWN = "+92 308 4269000";
 export const WHATSAPP_TEXT = "Hello Ronak By Ali, I would like to ask about an order.";
 export const WHATSAPP_URL = `https://wa.me/${WHATSAPP_DIGITS}?text=${encodeURIComponent(WHATSAPP_TEXT)}`;
 export const LOGIN_PATH = PATHS.signin;
