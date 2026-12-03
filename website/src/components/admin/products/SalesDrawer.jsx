@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { CalendarDays, Pencil, Plus, RefreshCw, Tag, Trash2 } from 'lucide-react';
+import { CalendarDays, Pencil, Plus, RefreshCw, Repeat, Tag, Trash2 } from 'lucide-react';
 
 import { alertService } from '../../../lib/appwrite';
 import productService from '../../../lib/appwrite/product';
@@ -11,11 +11,14 @@ import {
   selectSalesError,
   selectSalesList,
   selectSalesStatus,
+  updateSale,
 } from '../../../store/slices/saleSlice';
-import { getSaleStatus } from '../../../lib/saleMath';
+import { buildProductSaleUpdate, getProductSaleIds, getSaleStatus, getSaleWindow } from '../../../lib/saleMath';
 import ActionButton from '../../../ui/custom/button/ActionButton';
 import ConfirmDialog from '../../../ui/custom/modal/ConfirmDialog';
 import Modal from '../../../ui/custom/modal/Modal';
+import FloatingNotices, { useNotices } from '../../../ui/custom/toast/FloatingNotice';
+import Collapse from '../../../ui/custom/motion/Collapse';
 import SaleForm from './SaleForm';
 
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -40,6 +43,7 @@ export default function SalesDrawer({ open, onClose }) {
   const sales = useSelector(selectSalesList);
   const status = useSelector(selectSalesStatus);
   const error = useSelector(selectSalesError);
+  const { notices, push: notify, dismiss } = useNotices();
   const [view, setView] = useState('list');
   const [editing, setEditing] = useState(null);
   const [toDelete, setToDelete] = useState(null);
@@ -47,12 +51,32 @@ export default function SalesDrawer({ open, onClose }) {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
+  // Saves the new start / end for auto-renew sales that have expired (runs whenever an admin opens Sales).
+  const renewing = useRef(false);
+  const renewExpired = async (rows = []) => {
+    if (renewing.current) return;
+    const due = rows.filter((sale) => sale.autoRenew && getSaleWindow(sale).cycles > 0);
+    if (!due.length) return;
+    renewing.current = true;
+    try {
+      for (const sale of due) {
+        const { startsAt, endsAt } = getSaleWindow(sale);
+        await dispatch(updateSale([sale.$id, { startsAt, endsAt }])).unwrap().catch(() => {});
+      }
+    } finally {
+      renewing.current = false;
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setView('list');
     setEditing(null);
-    dispatch(fetchSales());
-  }, [dispatch, open]);
+    dispatch(fetchSales())
+      .unwrap()
+      .then((rows) => renewExpired(rows))
+      .catch(() => {});
+  }, [dispatch, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startAdd = () => {
     setEditing(null);
@@ -63,8 +87,7 @@ export default function SalesDrawer({ open, onClose }) {
     setView('form');
   };
   const onSaved = () => {
-    setView('list');
-    setEditing(null);
+    setView('list'); // editing is kept until the next add/edit so the form doesn't blank while closing
     dispatch(fetchSales());
   };
 
@@ -73,20 +96,23 @@ export default function SalesDrawer({ open, onClose }) {
     setDeleting(true);
     setDeleteError('');
     try {
-      const products = await productService.getProducts({ saleId: toDelete.$id });
-      if (products === false) throw new Error('Could not load products using this sale.');
+      const all = await productService.getProducts();
+      if (!Array.isArray(all)) throw new Error('Could not load products using this sale.');
 
-      const updates = products.map((product) => ({
-        id: product.$id,
-        data: {
-          saleId: null,
-          discountName: null,
-          discountPercentage: 0,
-          price: Number(product.originalPrice) || 0,
-          priceFormat: productService.formatPrice(product.originalPrice),
-        },
-      }));
-      if (!(await productService.updateProducts(updates))) {
+      // products keep any other sale they are in; the best remaining one is applied
+      const remaining = sales.filter((item) => item.$id !== toDelete.$id);
+      const updates = all
+        .filter((product) => getProductSaleIds(product).includes(toDelete.$id))
+        .map((product) => ({
+          id: product.$id,
+          data: buildProductSaleUpdate(
+            product,
+            getProductSaleIds(product).filter((id) => id !== toDelete.$id),
+            remaining,
+            productService.formatPrice
+          ),
+        }));
+      if (updates.length && !(await productService.updateProducts(updates))) {
         throw new Error('Could not clear this sale from every product.');
       }
 
@@ -98,7 +124,8 @@ export default function SalesDrawer({ open, onClose }) {
       setDeleteOpen(false);
       setToDelete(null);
     } catch (error) {
-      setDeleteError(typeof error === 'string' ? error : error?.message || 'Could not delete the sale.');
+      // shown as a floating message instead of inside the dialog
+      notify({ type: 'error', message: typeof error === 'string' ? error : error?.message || 'Could not delete the sale.' });
     } finally {
       setDeleting(false);
     }
@@ -114,9 +141,11 @@ export default function SalesDrawer({ open, onClose }) {
         title={view === 'form' ? (editing ? 'Edit sale' : 'Add sale') : 'Sales'}
         description={view === 'form' ? 'Set the sale period and discount.' : 'Manage product sales and their dates.'}
       >
-        {view === 'form' ? (
-          <SaleForm sale={editing} onCancel={() => setView('list')} onSaved={onSaved} />
-        ) : (
+        <Collapse open={view === 'form'} duration={350}>
+          {/* key restarts the form for each add / edit */}
+          <SaleForm key={editing?.$id || 'new'} sale={editing} onCancel={() => setView('list')} onSaved={onSaved} onNotice={notify} />
+        </Collapse>
+        <Collapse open={view === 'list'} duration={350} clip>
           <div className="space-y-5">
             <div className="flex justify-end">
               <ActionButton icon={Plus} onClick={startAdd}>Add sale</ActionButton>
@@ -175,14 +204,18 @@ export default function SalesDrawer({ open, onClose }) {
                   </div>
                   <p className="mt-3 flex items-start gap-2 text-xs leading-5 text-muted">
                     <CalendarDays size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
-                    <span>{dateLabel(sale.startsAt)} – {dateLabel(sale.endsAt)}</span>
+                    <span>{dateLabel(getSaleWindow(sale).startsAt)} – {dateLabel(getSaleWindow(sale).endsAt)}</span>
+                    {sale.autoRenew && <Repeat size={14} className="ml-1 inline text-accent" aria-label="Auto renew" />}
                   </p>
                 </li>
               ))}
             </ul>
           </div>
-        )}
+        </Collapse>
       </Modal>
+
+      {/* lives here (not in the form) so warnings after saving stay visible when the form closes */}
+      <FloatingNotices notices={notices} onDismiss={dismiss} />
 
       <ConfirmDialog
         open={deleteOpen}

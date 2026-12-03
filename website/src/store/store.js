@@ -24,6 +24,13 @@ const store = configureStore({
     reviews: reviewsReducer,
     sales: salesReducer,
   },
+  // Cached catalog rows are plain API data and can be numerous; keep action checks and other state checks enabled.
+  middleware: (getDefaultMiddleware) =>
+    getDefaultMiddleware({
+      serializableCheck: {
+        ignoredPaths: [/^products\.entities(?:\.|$)/],
+      },
+    }),
 });
 
 export default store;

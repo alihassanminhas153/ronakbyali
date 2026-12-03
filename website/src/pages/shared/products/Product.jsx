@@ -71,7 +71,7 @@ import {
 } from "../../../store/slices/wishlistSlice";
 import { selectMe } from "../../../store/slices/userSlice";
 import { selectSalesList } from "../../../store/slices/saleSlice";
-import { getEffectivePricing } from "../../../lib/saleMath";
+import { getEffectivePricing, getSaleWindow } from "../../../lib/saleMath";
 import { isProductOutOfStock } from "../../../lib/productStock";
 import ProductCheckoutDrawer from "./ProductCheckoutDrawer";
 import { loadDraft, saveDraft } from "../../../lib/checkoutDraft";
@@ -235,6 +235,7 @@ export default function Product({ slug: slugProp }) {
   const status = useSelector(selectProductDetailStatus);
   const error = useSelector(selectProductDetailError);
   const related = useSelector(selectRelatedProducts);
+  const sales = useSelector(selectSalesList);
   const navigate = useNavigate();
   const account = useSelector(selectMe);
   const authProfile = useSelector((state) => state.auth.profile);
@@ -316,10 +317,15 @@ export default function Product({ slug: slugProp }) {
     );
   }
 
+  // a running sale adds the countdown row to the fixed mobile buy bar, so the page needs more room under it
+  const hasSaleBar = Boolean(getEffectivePricing(product, sales).sale);
+
   return (
     <>
       <AlertPopupHost />
-      <main className="mx-auto w-full min-w-0 max-w-6xl overflow-x-clip bg-bg px-4 pb-[calc(10rem+env(safe-area-inset-bottom))] pt-3 text-text sm:px-6 sm:pt-4 md:pb-12 lg:px-8">
+      <main className="mx-auto w-full min-w-0 max-w-6xl overflow-x-clip bg-bg px-4 pb-[calc(var(--buybar,10rem)+env(safe-area-inset-bottom))] pt-3 text-text sm:px-6 sm:pt-4 md:pb-12 lg:px-8"
+        style={{ "--buybar": hasSaleBar ? "13.5rem" : "10rem" }}
+      >
         <Breadcrumb product={product} />
 
         <div className="mt-3 grid grid-cols-1 gap-5 sm:mt-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-12">
@@ -1091,39 +1097,207 @@ function ProductRating({ product, summary }) {
 /* Extra details (size, color, ...) set by the admin, highlighted      */
 /* ------------------------------------------------------------------ */
 
+const ATTR_ROWS_VISIBLE = 3;
+const ATTR_VALUES_VISIBLE = 8;
+const TAGS_VISIBLE = 8;
+
+const MORE_BTN =
+  "inline-flex items-center gap-1 rounded-md border border-dashed border-accent/60 bg-surface px-2 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+function AttributeRow({ name, values }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? values : values.slice(0, ATTR_VALUES_VISIBLE);
+  const hidden = values.length - ATTR_VALUES_VISIBLE;
+  const color = isColorAttribute(name);
+  return (
+    <div className="min-w-0">
+      <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">{name}</dt>
+      <dd className="m-0 mt-1 flex min-w-0 flex-wrap gap-1.5">
+        {shown.map((value) => (
+          <span
+            key={value}
+            title={value}
+            aria-label={`${name}: ${value}`}
+            className="inline-flex min-w-8 max-w-full items-center justify-center gap-1.5 break-words rounded-md border border-accent/50 bg-surface px-2 py-1 text-[11px] font-semibold text-text transition-colors hover:border-accent"
+          >
+            {color && (
+              <>
+                <span aria-hidden="true" className="size-3.5 shrink-0 rounded-sm border border-border" style={{ backgroundColor: isCssColor(value) ? value : "#9ca3af" }} />
+                <span className="sr-only">{value}</span>
+              </>
+            )}
+            {!color && (/size/i.test(name) || /^(extra small|small|medium|large|extra large|double extra large)/i.test(value))
+              ? (value.match(/\(([^)]+)\)/)?.[1] || value)
+              : (!color ? value : null)}
+          </span>
+        ))}
+        {hidden > 0 && (
+          <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all} className={MORE_BTN}>
+            {all ? "Show less" : `+${hidden} more`}
+          </button>
+        )}
+      </dd>
+    </div>
+  );
+}
+
 function ProductAttributes({ product }) {
   const items = parseProductAttributes(product.extraAttributes);
+  const [allRows, setAllRows] = useState(false);
   if (!items.length) return null;
+  const rows = allRows ? items : items.slice(0, ATTR_ROWS_VISIBLE);
+  const hiddenRows = items.length - ATTR_ROWS_VISIBLE;
   return (
     <section className="mt-4 min-w-0 rounded-2xl border border-accent/30 bg-accent-soft p-3 sm:p-3.5" aria-label="Product options">
       <dl className="m-0 space-y-2.5">
-        {items.map(({ name, values }) => (
-          <div key={name} className="min-w-0">
-            <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">{name}</dt>
-            <dd className="m-0 mt-1 flex min-w-0 flex-wrap gap-1.5">
-              {values.map((value) => (
-                <span
-                  key={value}
-                  title={value}
-                  aria-label={`${name}: ${value}`}
-                  className="inline-flex min-w-8 max-w-full items-center justify-center gap-1.5 break-words rounded-md border border-accent/50 bg-surface px-2 py-1 text-[11px] font-semibold text-text transition-colors hover:border-accent"
-                >
-                  {isColorAttribute(name) && (
-                    <>
-                      <span aria-hidden="true" className="size-3.5 shrink-0 rounded-sm border border-border" style={{ backgroundColor: isCssColor(value) ? value : "#9ca3af" }} />
-                      <span className="sr-only">{value}</span>
-                    </>
-                  )}
-                  {!isColorAttribute(name) && (/size/i.test(name) || /^(extra small|small|medium|large|extra large|double extra large)/i.test(value))
-                    ? (value.match(/\(([^)]+)\)/)?.[1] || value)
-                    : (!isColorAttribute(name) ? value : null)}
-                </span>
-              ))}
-            </dd>
-          </div>
-        ))}
+        {rows.map(({ name, values }) => <AttributeRow key={name} name={name} values={values} />)}
       </dl>
+      {hiddenRows > 0 && (
+        <button
+          type="button"
+          onClick={() => setAllRows((v) => !v)}
+          aria-expanded={allRows}
+          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent/30 bg-surface py-2 text-sm font-medium text-accent transition-colors hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          {allRows ? "See fewer options" : `See ${hiddenRows} more ${hiddenRows === 1 ? "option" : "options"}`}
+          <ChevronDown size={16} aria-hidden="true" className={`transition-transform duration-300 motion-reduce:transition-none ${allRows ? "rotate-180" : ""}`} />
+        </button>
+      )}
     </section>
+  );
+}
+
+function TagList({ tags }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? tags : tags.slice(0, TAGS_VISIBLE);
+  const hidden = tags.length - TAGS_VISIBLE;
+  return (
+    <ul className="mt-3 flex flex-wrap gap-2">
+      {shown.map((t, i) => (
+        <li key={`${i}-${t}`}>
+          <Link
+            to={`${PATHS.products}?q=${encodeURIComponent(t)}`}
+            className="group inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1.5 pl-2.5 pr-3.5 text-sm font-medium text-muted transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:bg-accent-soft hover:text-accent hover:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+          >
+            <span className="grid size-5 place-items-center rounded-full bg-surface-alt text-muted transition-colors group-hover:bg-accent group-hover:text-on-accent">
+              <Tag size={11} aria-hidden="true" />
+            </span>
+            {t}
+          </Link>
+        </li>
+      ))}
+      {hidden > 0 && (
+        <li>
+          <button
+            type="button"
+            onClick={() => setAll((v) => !v)}
+            aria-expanded={all}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-dashed border-accent/60 px-3.5 text-sm font-medium text-accent transition-colors hover:bg-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            {all ? "Show less" : `+${hidden} more`}
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Sale countdown: days (if any) + hours / minutes / seconds boxes.    */
+/* The seconds box flashes red on every tick and fades back.           */
+/* ------------------------------------------------------------------ */
+
+const SALE_TIMER_CSS = `
+@keyframes sale-sec {
+  0%   { background-color: rgb(239 68 68 / .9); color: #fff; }
+  100% { background-color: rgb(239 68 68 / .12); color: rgb(239 68 68); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sale-sec { animation: none !important; background-color: rgb(239 68 68 / .3) !important; }
+}
+`;
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+function useCountdown(endIso, onExpire) {
+  const end = new Date(endIso).getTime();
+  const [now, setNow] = useState(() => Date.now());
+  const fired = useRef(false);
+
+  useEffect(() => {
+    fired.current = false;
+    if (!Number.isFinite(end)) return undefined;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= end && !fired.current) {
+        fired.current = true;
+        onExpire?.();
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [end, onExpire]);
+
+  const total = Math.max(0, Math.floor((end - now) / 1000));
+  return {
+    end,
+    days: Math.floor(total / 86400),
+    hours: Math.floor((total % 86400) / 3600),
+    minutes: Math.floor((total % 3600) / 60),
+    seconds: total % 60,
+  };
+}
+
+function TimerBox({ value, label, small, seconds = false }) {
+  const size = small ? "h-7 min-w-7 text-xs" : "h-11 min-w-11 text-lg";
+  return (
+    <span className="flex flex-col items-center gap-0.5">
+      <span
+        key={seconds ? value : "static"}
+        className={`grid ${size} place-items-center rounded-md px-1 font-bold tabular-nums ${
+          seconds ? "sale-sec bg-error/15 text-error" : "bg-text text-bg"
+        }`}
+        style={seconds ? { animation: "sale-sec 1s ease-out" } : undefined}
+      >
+        {pad2(value)}
+      </span>
+      <span className="text-[8px] font-semibold uppercase leading-none tracking-wide text-muted">{label}</span>
+    </span>
+  );
+}
+
+function SaleTimer({ sale, onExpire, compact = false, className = "" }) {
+  const endIso = getSaleWindow(sale).endsAt;
+  const { end, days, hours, minutes, seconds } = useCountdown(endIso, onExpire);
+  if (!Number.isFinite(end)) return null;
+
+  const label = `Sale ends in ${days ? `${days} days ` : ""}${hours} hours ${minutes} minutes ${seconds} seconds`;
+  // days are plain 8px text that changes together with the counter (nothing shows when 0 days are left)
+  const daysText = days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "";
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-xl border border-error/30 bg-error/5 ${
+        compact ? "px-2.5 py-1.5" : "p-3"
+      } ${className}`}
+    >
+      <style>{SALE_TIMER_CSS}</style>
+      <div className="min-w-0">
+        <span className={`block font-medium text-text ${compact ? "text-xs" : "text-sm"}`}>Sale ends in</span>
+        {daysText && (
+          <span className="mt-1 block text-[8px] font-semibold uppercase leading-none tracking-wide text-muted tabular-nums">
+            {daysText}
+          </span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-start gap-1" role="timer" aria-label={label}>
+        <TimerBox value={hours} label="hrs" small={compact} />
+        <TimerBox value={minutes} label="min" small={compact} />
+        <TimerBox value={seconds} label="sec" small={compact} seconds />
+      </div>
+    </div>
   );
 }
 
@@ -1131,6 +1305,9 @@ function Details({ product, ratingSummary }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const sales = useSelector(selectSalesList);
+  // bumped when a sale's timer reaches zero, so the price is worked out again
+  const [, bumpPricing] = useState(0);
+  const refreshPricing = useCallback(() => bumpPricing((n) => n + 1), []);
   const [qty, setQty] = useState(1);
   const needsDesign = hasDesigns(product);
   const chooser = useDesignChooser();
@@ -1468,6 +1645,10 @@ function Details({ product, ratingSummary }) {
           You save {money(original - price)}
         </p>
       )}
+      {/* on phones the timer lives in the fixed buy bar at the bottom */}
+      {pricing.sale && (
+        <SaleTimer sale={pricing.sale} onExpire={refreshPricing} className="mt-3 hidden md:flex" />
+      )}
 
       {/* stock */}
       <p
@@ -1650,6 +1831,8 @@ function Details({ product, ratingSummary }) {
                 ? "Out of stock"
                 : `Buy now · ${pricing.sale ? money(price) : product.priceFormat || money(price)}`}
           </button>
+          {/* row 3: live sale countdown, always visible without scrolling */}
+          {pricing.sale && <SaleTimer sale={pricing.sale} onExpire={refreshPricing} compact />}
         </div>
       </div>
 
@@ -1716,21 +1899,7 @@ function Details({ product, ratingSummary }) {
           <SectionTitle id="product-keywords-heading" eyebrow="Keep exploring">
             Explore by keyword
           </SectionTitle>
-          <ul className="mt-3 flex flex-wrap gap-2">
-            {product.tags.map((t, i) => (
-              <li key={`${i}-${t}`}>
-                <Link
-                  to={`${PATHS.products}?q=${encodeURIComponent(t)}`}
-                  className="group inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-1.5 pl-2.5 pr-3.5 text-sm font-medium text-muted transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:bg-accent-soft hover:text-accent hover:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0"
-                >
-                  <span className="grid size-5 place-items-center rounded-full bg-surface-alt text-muted transition-colors group-hover:bg-accent group-hover:text-on-accent">
-                    <Tag size={11} aria-hidden="true" />
-                  </span>
-                  {t}
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <TagList tags={product.tags} />
         </section>
       )}
       <ProductCheckoutDrawer

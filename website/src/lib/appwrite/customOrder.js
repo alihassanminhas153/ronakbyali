@@ -4,7 +4,7 @@ import { optimizeImage } from '../imageOptimizer';
 import { getEffectivePricing } from '../saleMath';
 import { getDeliveryChargesForLines } from '../orderDelivery';
 import { parseCustomOptions, priceCustomSelection } from '../customPricing';
-import { describeSize, getSizePriceDifference, parseProductAttributes } from '../productAttributes';
+import { describeSize, getSizeDimensions, getSizePriceDifference, parseProductAttributes } from '../productAttributes';
 import orderService, { DELIVERY_TYPES } from './order';
 import productService from './product';
 
@@ -73,14 +73,23 @@ export class CustomOrderService {
         const configuredSize = productAttributes.find((attribute) => /^size$/i.test(attribute.name) && attribute.standardSize);
         if (configuredSize) {
             const validDimension = (value) => Number.isFinite(value) && value > 0 && value <= 100000;
+            const validAmount = configuredSize.sizePricing
+                && (!Number.isFinite(configuredSize.sizePricing.amount)
+                    || configuredSize.sizePricing.amount < 0
+                    || configuredSize.sizePricing.amount > 1000000);
             if (!validDimension(configuredSize.standardSize.width) || !validDimension(configuredSize.standardSize.height)
-                || configuredSize.sizeOptions.some((option) => (
-                    !validDimension(option.width)
-                    || !validDimension(option.height)
-                    || !Number.isFinite(option.priceDifference)
-                    || option.priceDifference < 0
-                    || option.priceDifference > 1000000
-                ))) {
+                || validAmount
+                || configuredSize.sizeOptions.some((option) => {
+                    const dimensions = getSizeDimensions(configuredSize, option.label);
+                    return !validDimension(dimensions?.width)
+                        || !validDimension(dimensions?.height)
+                        || !Number.isFinite(option.priceDifference)
+                        || option.priceDifference < 0
+                        || option.priceDifference > 1000000;
+                })
+                || (configuredSize.sizeAdjustments && [configuredSize.sizeAdjustments.width, configuredSize.sizeAdjustments.height].some((value) => (
+                    value != null && (!Number.isFinite(value) || Math.abs(value) > 100000)
+                )))) {
                 return this._fail('This product has an invalid size configuration. Please contact the store.');
             }
         }
