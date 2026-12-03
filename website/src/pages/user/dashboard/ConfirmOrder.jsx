@@ -120,9 +120,10 @@ const TONES = {
   info: 'border-border bg-surface text-text',
 };
 
-function OrderCard({ order, busy, onConfirm }) {
+function OrderCard({ order, busy, confirmed, onConfirm }) {
   const items = orderService.parseItems(order);
   const quantity = items.reduce((total, item) => total + (Number(item.quantity) || 0), 0);
+  const canConfirm = !confirmed && CONFIRMABLE.includes(normalizeStatus(order.status));
 
   return (
     <li className="overflow-hidden rounded-xl border border-border bg-surface shadow-soft">
@@ -144,9 +145,15 @@ function OrderCard({ order, busy, onConfirm }) {
               {formatDateTime(order.$createdAt)} · {quantity} {quantity === 1 ? 'item' : 'items'}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tone-3/10 px-3 py-1.5 text-xs font-semibold text-accent-tone-3">
-            <Clock size={14} aria-hidden="true" />
-            Before dispatch · awaiting confirmation
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${
+            confirmed
+              ? 'bg-success/10 text-success'
+              : canConfirm
+                ? 'bg-accent-tone-3/10 text-accent-tone-3'
+                : 'bg-surface-alt text-muted'
+          }`}>
+            {confirmed ? <BadgeCheck size={14} aria-hidden="true" /> : canConfirm ? <Clock size={14} aria-hidden="true" /> : <CircleAlert size={14} aria-hidden="true" />}
+            {confirmed ? 'Confirmed' : canConfirm ? 'Before dispatch · awaiting confirmation' : `Status: ${normalizeStatus(order.status)}`}
           </span>
         </div>
 
@@ -194,17 +201,19 @@ function OrderCard({ order, busy, onConfirm }) {
           </p>
         </div>
 
-        <div className="flex justify-end border-t border-border pt-4">
-          <button
-            type="button"
-            onClick={() => onConfirm(order)}
-            disabled={busy}
-            className="btn btn-primary min-w-40 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <BadgeCheck size={16} aria-hidden="true" />}
-            {busy ? 'Confirming…' : 'Confirm order'}
-          </button>
-        </div>
+        {canConfirm && (
+          <div className="flex justify-end border-t border-border pt-4">
+            <button
+              type="button"
+              onClick={() => onConfirm(order)}
+              disabled={busy}
+              className="btn btn-primary min-w-40 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <BadgeCheck size={16} aria-hidden="true" />}
+              {busy ? 'Confirming…' : 'Confirm order'}
+            </button>
+          </div>
+        )}
       </div>
     </li>
   );
@@ -298,15 +307,15 @@ export default function ConfirmOrder() {
     setQuery('');
   };
 
-  const confirmableOrders = useMemo(
+  const ordersAwaitingConfirmation = useMemo(
     () => orders.filter((order) => CONFIRMABLE.includes(normalizeStatus(order.status)) && !order.isConfirmed && !confirmedIds.has(order.$id)),
     [orders, confirmedIds]
   );
 
   const filteredOrders = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (linkedMode) return confirmableOrders.filter((order) => order.$id === linkedOrderId);
-    const filtered = confirmableOrders.filter((order) => (
+    if (linkedMode) return orders.filter((order) => order.$id === linkedOrderId);
+    const filtered = orders.filter((order) => (
       (!term || orderSearchText(order).includes(term))
       && isWithinPeriod(order, period)
       && (type === 'all' || (type === 'custom' ? Boolean(order.isCustom) : !order.isCustom))
@@ -318,8 +327,11 @@ export default function ConfirmOrder() {
       highest: (a, b) => (Number(b.total) || 0) - (Number(a.total) || 0),
       lowest: (a, b) => (Number(a.total) || 0) - (Number(b.total) || 0),
     };
-    return [...filtered].sort(comparators[sort]);
-  }, [confirmableOrders, linkedMode, linkedOrderId, query, period, type, sort]);
+    return [...filtered].sort((a, b) => (
+      Number(a.isConfirmed || confirmedIds.has(a.$id)) - Number(b.isConfirmed || confirmedIds.has(b.$id))
+      || comparators[sort](a, b)
+    ));
+  }, [orders, linkedMode, linkedOrderId, query, period, type, sort, confirmedIds]);
 
   const hasFilters = Boolean(query.trim()) || period !== 'all' || type !== 'all';
   const linkedInfo = linkedMode && linkedOrder
@@ -371,7 +383,7 @@ export default function ConfirmOrder() {
       <PageHeader
         art="orderSuccess"
         title="Confirm orders"
-        subtitle={`${confirmableOrders.length} ${confirmableOrders.length === 1 ? 'order is' : 'orders are'} before dispatch and waiting for your confirmation.`}
+        subtitle={`${ordersAwaitingConfirmation.length} ${ordersAwaitingConfirmation.length === 1 ? 'order is' : 'orders are'} awaiting confirmation. All orders are shown below, with unconfirmed orders first.`}
         actions={(
           <button
             type="button"
@@ -428,7 +440,7 @@ export default function ConfirmOrder() {
           value={query}
           onSearch={setQuery}
           size="sm"
-          label="Search orders to confirm"
+          label="Search all orders"
           placeholder="Search order number, product, name or address"
           className="w-full min-w-0"
         />
@@ -481,8 +493,8 @@ export default function ConfirmOrder() {
         ) : (
           <EmptyState
             art="orders"
-            title="No orders to confirm"
-            message="Orders that need your confirmation will appear here."
+            title="No orders yet"
+            message="Your orders will appear here once you place one."
           />
         )
       ) : (
@@ -491,6 +503,7 @@ export default function ConfirmOrder() {
             <OrderCard
               key={order.$id}
               order={order}
+              confirmed={order.isConfirmed || confirmedIds.has(order.$id)}
               busy={Boolean(confirmingId)}
               onConfirm={confirmOrder}
             />

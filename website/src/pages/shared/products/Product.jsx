@@ -324,7 +324,7 @@ export default function Product({ slug: slugProp }) {
     <>
       <AlertPopupHost />
       <main className="mx-auto w-full min-w-0 max-w-6xl overflow-x-clip bg-bg px-4 pb-[calc(var(--buybar,10rem)+env(safe-area-inset-bottom))] pt-3 text-text sm:px-6 sm:pt-4 md:pb-12 lg:px-8"
-        style={{ "--buybar": hasSaleBar ? "13.5rem" : "10rem" }}
+        style={{ "--buybar": hasSaleBar ? "15rem" : "10rem" }}
       >
         <Breadcrumb product={product} />
 
@@ -1250,52 +1250,79 @@ function useCountdown(endIso, onExpire) {
   };
 }
 
-function TimerBox({ value, label, small, seconds = false }) {
-  const size = small ? "h-7 min-w-7 text-xs" : "h-11 min-w-11 text-lg";
+function TimerBox({ value, label, size = "lg", seconds = false }) {
+  const box = size === "lg" ? "h-14 w-14 text-2xl" : "h-12 w-12 text-xl";
   return (
-    <span className="flex flex-col items-center gap-0.5">
+    <span className="flex flex-col items-center gap-1">
       <span
         key={seconds ? value : "static"}
-        className={`grid ${size} place-items-center rounded-md px-1 font-bold tabular-nums ${
-          seconds ? "sale-sec bg-error/15 text-error" : "bg-text text-bg"
+        className={`grid ${box} place-items-center rounded-lg font-bold leading-none tabular-nums shadow-sm ${
+          seconds ? "sale-sec bg-error/15 text-error ring-1 ring-inset ring-error/30" : "bg-text text-bg"
         }`}
         style={seconds ? { animation: "sale-sec 1s ease-out" } : undefined}
       >
         {pad2(value)}
       </span>
-      <span className="text-[8px] font-semibold uppercase leading-none tracking-wide text-muted">{label}</span>
+      <span className="text-[10px] font-semibold uppercase leading-none tracking-wider text-muted">{label}</span>
     </span>
   );
 }
 
-function SaleTimer({ sale, onExpire, compact = false, className = "" }) {
+// size "lg": desktop card under the price. size "sm": mobile buy bar, where `lead` (price block) sits on the left.
+function SaleTimer({ sale, onExpire, size = "lg", lead = null, className = "" }) {
   const endIso = getSaleWindow(sale).endsAt;
   const { end, days, hours, minutes, seconds } = useCountdown(endIso, onExpire);
   if (!Number.isFinite(end)) return null;
 
   const label = `Sale ends in ${days ? `${days} days ` : ""}${hours} hours ${minutes} minutes ${seconds} seconds`;
-  // days are plain 8px text that changes together with the counter (nothing shows when 0 days are left)
+  // days are counted first and shown as small plain text; hours / minutes / seconds are what is left after the days
   const daysText = days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "";
+  const colon = (
+    <span
+      aria-hidden="true"
+      className={`font-bold leading-none text-muted ${size === "lg" ? "text-2xl" : "text-xl"}`}
+    >
+      :
+    </span>
+  );
 
   return (
     <div
-      className={`flex items-center justify-between gap-3 rounded-xl border border-error/30 bg-error/5 ${
-        compact ? "px-2.5 py-1.5" : "p-3"
+      className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 rounded-xl border border-error/30 bg-error/5 ${
+        size === "lg" ? "p-3.5" : "px-3 py-2.5"
       } ${className}`}
     >
       <style>{SALE_TIMER_CSS}</style>
-      <div className="min-w-0">
-        <span className={`block font-medium text-text ${compact ? "text-xs" : "text-sm"}`}>Sale ends in</span>
-        {daysText && (
-          <span className="mt-1 block text-[8px] font-semibold uppercase leading-none tracking-wide text-muted tabular-nums">
-            {daysText}
+      {lead ? (
+        <div className="min-w-[7.5rem] flex-1">{lead}</div>
+      ) : (
+        <div className="min-w-0">
+          <span className="flex items-center gap-1.5 text-sm font-semibold text-text">
+            <Clock size={16} aria-hidden="true" className="text-error" />
+            Sale ends in
           </span>
-        )}
-      </div>
-      <div className="flex shrink-0 items-start gap-1" role="timer" aria-label={label}>
-        <TimerBox value={hours} label="hrs" small={compact} />
-        <TimerBox value={minutes} label="min" small={compact} />
-        <TimerBox value={seconds} label="sec" small={compact} seconds />
+          <span className="mt-0.5 block text-xs text-muted">Limited-time offer</span>
+        </div>
+      )}
+      <div className="ml-auto flex shrink-0 flex-col items-end gap-1.5">
+        {lead && <span className="text-[10px] font-bold uppercase tracking-wider text-error">Sale ends in</span>}
+        {/* items-baseline: the days text, the colons and the digits all share one text baseline */}
+        <div className="flex items-end gap-1.5" role="timer" aria-label={label}>
+          {daysText && (
+            <span
+              className={`mr-0.5 whitespace-nowrap font-semibold leading-none tabular-nums text-muted ${
+                size === "lg" ? "text-xs" : "text-[10px]"
+              }`}
+            >
+              {daysText}
+            </span>
+          )}
+          <TimerBox value={hours} label="hrs" size={size} />
+          {colon}
+          <TimerBox value={minutes} label="min" size={size} />
+          {colon}
+          <TimerBox value={seconds} label="sec" size={size} seconds />
+        </div>
       </div>
     </div>
   );
@@ -1760,6 +1787,27 @@ function Details({ product, ratingSummary }) {
         }`}
       >
         <div className="mx-auto flex w-full max-w-lg flex-col gap-2">
+          {/* row 0: sale price + original price (struck through) on the left, live countdown on the right */}
+          {pricing.sale && (
+            <SaleTimer
+              sale={pricing.sale}
+              onExpire={refreshPricing}
+              size="sm"
+              lead={
+                <div className="min-w-0">
+                  <div className="truncate text-xl font-bold tabular-nums text-text">{money(price)}</div>
+                  {hasDiscount && (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+                      <span className="tabular-nums text-muted line-through">{money(original)}</span>
+                      <span className="rounded bg-accent px-1.5 py-0.5 font-semibold leading-none text-on-accent">
+                        {percent}% off
+                      </span>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          )}
           {/* row 1: quantity + wishlist + add to cart (the last item always stretches to fill the row) */}
           <div className="flex items-stretch gap-2">
             {product.isCustom !== true && !needsDesign && (
@@ -1831,8 +1879,6 @@ function Details({ product, ratingSummary }) {
                 ? "Out of stock"
                 : `Buy now · ${pricing.sale ? money(price) : product.priceFormat || money(price)}`}
           </button>
-          {/* row 3: live sale countdown, always visible without scrolling */}
-          {pricing.sale && <SaleTimer sale={pricing.sale} onExpire={refreshPricing} compact />}
         </div>
       </div>
 

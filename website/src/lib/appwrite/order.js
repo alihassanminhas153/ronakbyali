@@ -30,7 +30,7 @@ export const canUserCancel = (order) => !!order && USER_CANCELLABLE_STATUSES.inc
 // Every new order starts as confirmed. A customer whose cancelled orders
 // outnumber their purchased orders (ordersCount) gets requiresConfirmation = true
 // on their profile, and their next orders start as NOT confirmed until they
-// confirm through the link staff send them. Custom orders always start unconfirmed.
+// confirm through the link staff send them. Custom orders follow the same rule.
 // ---------------------------------------------------------------------
 export const shouldRequireConfirmation = ({ cancelledCount, ordersCount } = {}) =>
     (Number(cancelledCount) || 0) > (Number(ordersCount) || 0);
@@ -154,9 +154,8 @@ export class OrderService {
         return !!order && USER_ITEM_EDITABLE_STATUSES.includes(normalizeStatus(order.status));
     }
 
-    // True when this customer's new order must start as "not confirmed".
-    async _requiresConfirmation(profile, custom) {
-        if (custom) return true;
+    // New orders are confirmed unless this customer's account requires confirmation.
+    async _requiresConfirmation(profile) {
         const fresh = await userService.getProfile({ userId: profile.$id });
         return Boolean((fresh || profile)?.requiresConfirmation);
     }
@@ -280,7 +279,7 @@ export class OrderService {
             if (error) return this._fail(error);
 
             const totals = this._totals(cleanItems, form);
-            const requiresConfirmation = await this._requiresConfirmation(profile, Boolean(custom || form.isCustom));
+            const requiresConfirmation = await this._requiresConfirmation(profile);
             const confirmedAt = requiresConfirmation ? null : new Date().toISOString();
 
             const data = {

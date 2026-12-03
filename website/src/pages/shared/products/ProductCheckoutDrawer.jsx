@@ -280,7 +280,7 @@ export default function ProductCheckoutDrawer({ mounted, open, onClose, onPlaced
   };
 
   const buttonLabel = step === 0
-    ? "Continue to your details"
+    ? "Edit your address"
     : deliveryLoading
       ? "Calculating delivery..."
       : isGuest

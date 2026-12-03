@@ -30,7 +30,7 @@ import PasswordNotice from '../../../ui/custom/checkout/PasswordNotice';
 import PageHeader from '../../../ui/custom/PageHeader';
 import TextInput from '../../../ui/custom/input/TextInput';
 import SelectInput from '../../../ui/custom/input/SelectInput';
-import { OrderFormArt, OrderSuccessArt } from '../../../ui/art';
+import { OrderSuccessArt } from '../../../ui/art';
 import NotFound from '../structure/NotFound';
 
 const DELIVERY_OPTIONS = [
@@ -62,6 +62,33 @@ const quantityForValue = (counts, name, value) => {
   const quantity = counts?.[name]?.[value];
   return quantity == null || quantity === '' ? '' : String(quantity);
 };
+
+const customizationLabel = (option, attributes, picks) => {
+  const base = String(option?.label || '').trim();
+  const normalizedBase = base.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const matchingAttribute = attributes.find((attribute) => {
+    const normalizedName = String(attribute.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!normalizedName) return false;
+    return normalizedBase.includes(normalizedName) || normalizedName.includes(normalizedBase);
+  });
+  if (!matchingAttribute) return base;
+
+  const selected = valuesSelected(picks, matchingAttribute.name);
+  if (!selected.length) return base;
+  if (selected.every((value) => normalizedBase.includes(String(value).toLowerCase()))) return base;
+  return `${base}: ${selected.join(', ')}`;
+};
+
+const findMatchingCustomization = (option, attributes, picks) => attributes.some((attribute) => {
+  if (!valuesSelected(picks, attribute.name).length) return false;
+  const normalizedName = String(attribute.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const normalizedLabel = String(option.label || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return Boolean(normalizedName) && (
+    normalizedLabel.includes(normalizedName)
+    || normalizedName.includes(normalizedLabel)
+    || (normalizedName === 'design' && option.type === 'design')
+  );
+});
 
 function initialDraft(slug, profile) {
   const saved = loadDraft();
@@ -203,6 +230,22 @@ export default function CustomizeCheckout() {
 
   const options = useMemo(() => parseCustomOptions(product?.customOptions), [product]);
   const attributes = useMemo(() => parseProductAttributes(product?.extraAttributes), [product]);
+
+  useEffect(() => {
+    if (!options.length || !attributes.length) return;
+    setSelectedIds((current) => {
+      let changed = false;
+      const next = [...current];
+      options.forEach((option) => {
+        if (!findMatchingCustomization(option, attributes, picks)) return;
+        if (!next.includes(option.id)) {
+          next.push(option.id);
+          changed = true;
+        }
+      });
+      return changed ? next : current;
+    });
+  }, [options, attributes, picks]);
 
   // a detail with a single value needs no choice
   useEffect(() => {
@@ -591,7 +634,7 @@ export default function CustomizeCheckout() {
   if (placeStatus === 'succeeded' && order?.isCustom) {
     return (
       <div className="space-y-5">
-        <PageHeader art={<OrderSuccessArt decorative />} title="Request sent" subtitle={`Order ${order.orderNumber}`} />
+        <PageHeader title="Request sent" subtitle={`Order ${order.orderNumber}`} />
         <section className="rounded-2xl border border-border bg-surface p-6 text-center sm:p-10">
           <OrderSuccessArt className="mx-auto w-full max-w-xs" decorative />
           <h2 className="mt-4 font-display text-2xl font-bold text-text">We will contact you soon to confirm</h2>
@@ -620,7 +663,7 @@ export default function CustomizeCheckout() {
   const showFilesWarning = needsFiles && restored && referenceFiles.files.length === 0;
 
   const primaryLabel = idx === 0
-    ? 'Next'
+    ? 'Edit your address'
     : profile
       ? (busy ? 'Sending request…' : `Send request · ${money(total)}`)
       : (busy ? 'Please wait…' : `Create account & send request · ${money(total)}`);
@@ -665,7 +708,10 @@ export default function CustomizeCheckout() {
 
   return (
     <div className="mx-auto min-w-0 max-w-3xl space-y-4 pb-28 sm:pb-0">
-      <PageHeader art={<OrderFormArt decorative />} title="Customize your order" />
+      <PageHeader
+        art={productImage ? <img src={productImage} alt={product.name} className="aspect-square rounded-xl object-cover" /> : null}
+        title="Customize your order"
+      />
       {showFilesWarning && (
         <p role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-text">
           Please select your reference images again.
@@ -712,9 +758,7 @@ export default function CustomizeCheckout() {
             <div {...paneProps(0)}>
               <div className="min-w-0 space-y-4">
                 <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface" aria-labelledby="custom-product-summary">
-                  {productImage && <img src={productImage} alt={product.name} className="h-40 w-full object-cover sm:hidden" />}
                   <div className="flex min-w-0 items-center gap-4 p-4 sm:p-5">
-                    {productImage && <img src={productImage} alt="" className="hidden size-20 shrink-0 rounded-lg bg-surface-alt object-cover sm:block" />}
                     <div className="min-w-0 flex-1">
                       <h2 id="custom-product-summary" className="truncate text-lg font-semibold text-text">{product.name}</h2>
                       <p className="text-sm text-muted">Standard size: {money(basePrice)} each</p>
@@ -839,15 +883,57 @@ export default function CustomizeCheckout() {
                         const entry = entries[option.id] || {};
                         const line = extras.lines.find((item) => item.id === option.id);
                         const entryError = errors[`entry:${option.id}`];
+                        const matchingAttributes = attributes.filter((attribute) =>
+                          findMatchingCustomization(option, [attribute], picks)
+                        );
                         return (
                           <div key={option.id} className={`min-w-0 rounded-lg border bg-bg ${checked ? 'border-accent' : 'border-border'}`}>
                             <label className="flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2">
                               <input type="checkbox" checked={checked} onChange={() => toggleOption(option.id)} className="size-4 shrink-0 accent-accent" />
-                              <span className="min-w-0 flex-1 text-sm font-medium text-text">{option.label}</span>
+                              <span className="min-w-0 flex-1 text-sm font-medium text-text">{customizationLabel(option, attributes, picks)}</span>
                               <span className="shrink-0 text-sm tabular-nums text-muted">
                                 {perUnit ? `${money(option.price)} / ${option.unit}` : `+ ${money(option.price)}`}
                               </span>
                             </label>
+                            {checked && matchingAttributes.length > 0 && (
+                              <div className="space-y-2 border-t border-border px-3 py-2.5">
+                                {matchingAttributes.map((attribute) => (
+                                  <div key={attribute.name} className="min-w-0">
+                                    <span className="mb-1.5 block text-xs font-medium text-muted">Customize {attribute.name.toLowerCase()}</span>
+                                    <div className="flex flex-wrap gap-2">
+                                      {valuesSelected(picks, attribute.name).map((value) => (
+                                        <div key={value} className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-surface px-2">
+                                          <span className="min-w-0 truncate text-sm font-medium text-text">{value}</span>
+                                          <div className="flex h-10 shrink-0 items-center">
+                                            <button
+                                              type="button"
+                                              aria-label={`Decrease count for ${value} ${attribute.name}`}
+                                              disabled={Number(quantityForValue(attributeCounts, attribute.name, value)) <= 1}
+                                              onClick={() => changeAttributeCount(attribute.name, value, -1)}
+                                              className="grid size-8 place-items-center rounded text-text transition hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-40"
+                                            >
+                                              <Minus size={14} aria-hidden="true" />
+                                            </button>
+                                            <output aria-live="polite" className="min-w-7 text-center text-sm font-semibold tabular-nums text-text">
+                                              {quantityForValue(attributeCounts, attribute.name, value) || '1'}
+                                            </output>
+                                            <button
+                                              type="button"
+                                              aria-label={`Increase count for ${value} ${attribute.name}`}
+                                              disabled={qty >= 50}
+                                              onClick={() => changeAttributeCount(attribute.name, value, 1)}
+                                              className="grid size-8 place-items-center rounded text-text transition hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-40"
+                                            >
+                                              <Plus size={14} aria-hidden="true" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                             {checked && option.type === 'design' && (
                               <p className="border-t border-border px-3 py-2 text-xs font-medium text-accent">A reference image is required to continue.</p>
                             )}

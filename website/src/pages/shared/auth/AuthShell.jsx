@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
+
+import { PATHS } from '../../../router/path';
 
 const authImages = import.meta.glob('../../../assets/auth/auth.webp', {
   eager: true,
@@ -38,7 +41,7 @@ export default function AuthShell({
 
       <div className="grid min-h-full lg:grid-cols-2">
         {/* ---------- form half ---------- */}
-        <section className="flex min-h-dvh items-center justify-center px-5 py-10 sm:px-10 lg:px-16">
+        <section className="relative flex min-h-dvh items-center justify-center px-5 py-10 sm:px-10 lg:px-16">
           <div className="auth-rise w-full max-w-md lg:max-w-lg">
             <h1 className="font-display text-4xl font-bold uppercase leading-none tracking-wide text-text lg:text-5xl">
               {title}
@@ -49,6 +52,15 @@ export default function AuthShell({
 
             {footer && <p className="mt-8 text-center text-sm text-muted lg:text-base">{footer}</p>}
           </div>
+
+          <nav aria-label="Shopping links" className="absolute bottom-5 right-5 flex flex-col items-end gap-1 text-right text-sm sm:bottom-8 sm:right-8 lg:bottom-10 lg:right-10">
+            <Link to={PATHS.home} className="font-medium text-muted transition-colors hover:text-accent hover:underline">
+              Go to home
+            </Link>
+            <Link to={PATHS.products} className="font-medium text-muted transition-colors hover:text-accent hover:underline">
+              Continue shopping
+            </Link>
+          </nav>
         </section>
 
         {/* ---------- image half (large screens only) ---------- */}
