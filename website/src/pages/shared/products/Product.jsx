@@ -210,7 +210,7 @@ const formatDescription = (raw) => {
 const DETAIL_ICONS = { Category: LayoutGrid, Group: Layers };
 
 const ICON_BTN =
-  "grid size-10 place-items-center rounded-full border bg-surface transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0";
+  "grid size-8 md:size-10 place-items-center rounded-full border bg-surface transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none motion-reduce:hover:translate-y-0";
 const ICON_BTN_IDLE = "border-border text-muted hover:border-accent/60 hover:bg-accent-soft hover:text-accent";
 const ICON_BTN_ACTIVE = "border-success/50 bg-success-soft text-success-fg";
 
