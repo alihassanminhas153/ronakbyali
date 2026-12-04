@@ -4,6 +4,10 @@ let lockCount = 0;
 let savedScrollY = 0;
 let savedStyles = null;
 
+const resetSavedScrollPosition = () => {
+  savedScrollY = 0;
+};
+
 const isScrollableTarget = (target) =>
   target instanceof Element &&
   Boolean(target.closest('[data-scroll-lock-scrollable], [role="dialog"], [role="presentation"]'));
@@ -31,6 +35,7 @@ function acquireScrollLock() {
     document.body.style.overflow = 'hidden';
     document.addEventListener('wheel', preventBackgroundScroll, { passive: false });
     document.addEventListener('touchmove', preventBackgroundScroll, { passive: false });
+    window.addEventListener('app:scroll-to-top', resetSavedScrollPosition);
   }
 
   let released = false;
@@ -41,6 +46,7 @@ function acquireScrollLock() {
     if (lockCount === 0) {
       document.removeEventListener('wheel', preventBackgroundScroll);
       document.removeEventListener('touchmove', preventBackgroundScroll);
+      window.removeEventListener('app:scroll-to-top', resetSavedScrollPosition);
       document.documentElement.classList.remove('app-scroll-locked');
       if (savedStyles) {
         document.body.style.position = savedStyles.bodyPosition;

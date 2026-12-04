@@ -158,6 +158,7 @@ export default function App() {
   const finishNavigation = useCallback(() => {
     setIsNavigating(false);
     window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("app:scroll-to-top"));
       window.scrollTo({ top: 0, left: 0, behavior: "auto" });
     });
   }, []);

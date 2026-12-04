@@ -158,6 +158,12 @@ export default function Header({ logo, pages = [], showOffers = false }) {
           <Link
             to={PATHS.home}
             aria-label="Ronak by Ali, home"
+            onClick={() => {
+              if (pathname === PATHS.home) {
+                window.dispatchEvent(new Event('app:scroll-to-top'));
+                window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+              }
+            }}
             className={`flex shrink-0 items-center rounded-lg transition-opacity hover:opacity-80 ${FOCUS}`}
           >
             {logo ?? <img src="/images/icons/branding/logo.webp" alt="" className="h-12 w-14 object-contain" />}

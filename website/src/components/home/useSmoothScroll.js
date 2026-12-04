@@ -10,6 +10,8 @@ export default function useSmoothScroll({ lerp = 0.09, enabled = true } = {}) {
     if (!enabled || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     const lenis = new Lenis({ lerp, smoothWheel: true });
+    const scrollToTop = () => lenis.scrollTo(0, { immediate: true });
+    window.addEventListener("app:scroll-to-top", scrollToTop);
     let raf = 0;
     const loop = (time) => {
       lenis.raf(time);
@@ -19,6 +21,7 @@ export default function useSmoothScroll({ lerp = 0.09, enabled = true } = {}) {
 
     return () => {
       cancelAnimationFrame(raf);
+      window.removeEventListener("app:scroll-to-top", scrollToTop);
       lenis.destroy();
     };
   }, [enabled, lerp]);

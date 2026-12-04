@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ArrowUpRight, Tag } from "lucide-react";
+import { FaWhatsapp } from "react-icons/fa6";
 import { PATHS } from "../../../router/path";
+import { WHATSAPP_SHOWN, WHATSAPP_URL } from "../../../lib/siteInfo";
 
 // Adjust these paths to where Home.jsx lives (this assumes src/pages/shared/Home.jsx)
 import ProductsMarquee from "../../../components/home/ProductsMarquee";
@@ -368,6 +370,8 @@ function HeroCurves({ ready, visible }) {
 /* ---------- Page ---------- */
 export default function Home() {
   const sectionRef = useRef(null);
+  const productLabelRef = useRef(null);
+  const whatsappRef = useRef(null);
   const images = HERO_IMAGES;
   const visible = usePageVisible();
 
@@ -383,6 +387,34 @@ export default function Home() {
   const ready = logoWritten;
   useScrollLock(!loaderRemoved);
   useSmoothScroll({ enabled: loaderRemoved });
+
+  useLayoutEffect(() => {
+    if (!loaderRemoved) return undefined;
+    const hero = sectionRef.current;
+    const label = productLabelRef.current;
+    const button = whatsappRef.current;
+    if (!hero || !label || !button) return undefined;
+
+    const alignWithProductLabel = () => {
+      const heroTop = hero.getBoundingClientRect().top + window.scrollY;
+      const labelCenter = heroTop + label.offsetTop + label.offsetHeight / 2;
+      button.style.bottom = `${Math.max(0, window.innerHeight - labelCenter - button.offsetHeight / 2)}px`;
+    };
+
+    alignWithProductLabel();
+    window.addEventListener("resize", alignWithProductLabel);
+    const observer = typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(alignWithProductLabel);
+    observer?.observe(hero);
+    observer?.observe(label);
+    observer?.observe(button);
+
+    return () => {
+      window.removeEventListener("resize", alignWithProductLabel);
+      observer?.disconnect();
+    };
+  }, [loaderRemoved]);
 
   // Start the first slide when the handwritten intro completes; image loading does not delay it.
   useEffect(() => {
@@ -454,6 +486,7 @@ export default function Home() {
         {/* Product label: the current image's product name (from its file name), links to the products page */}
         {images.length > 0 && (
           <Link
+            ref={productLabelRef}
             to={PRODUCTS_PATH}
             aria-label={`${images[current]?.name}: browse all products`}
             className={`group absolute bottom-16 left-3 z-20 flex max-w-[72vw] items-center gap-2 rounded-full border border-border bg-surface/90 py-1.5 pr-1.5 pl-3 text-text shadow-soft transition duration-700 hover:border-accent focus-visible:ring-4 focus-visible:ring-accent/20 sm:bottom-5 sm:left-6 sm:max-w-[min(22rem,30vw)] ${
@@ -528,6 +561,16 @@ export default function Home() {
       {/* Footer: contact details, links and the big jelly RONAK */}
       <Footer />
       </div>
+      <a
+        ref={whatsappRef}
+        href={WHATSAPP_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Message us on WhatsApp at ${WHATSAPP_SHOWN}`}
+        className="fixed right-3 bottom-16 z-40 grid size-11 place-items-center rounded-full border border-[#25D366]/30 bg-[#25D366] text-surface shadow-soft transition duration-200 hover:scale-105 hover:bg-[#25D366]/75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#25D366] active:scale-95 motion-reduce:transition-none sm:right-6 sm:bottom-5"
+      >
+        <FaWhatsapp size={24} aria-hidden="true" />
+      </a>
     </>
   );
 }
