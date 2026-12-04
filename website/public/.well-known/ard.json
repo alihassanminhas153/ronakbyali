@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "@context": "https://agenticresourcediscovery.org/context/v1",
+      "identifier": "urn:air:ronakbyali.com:storefront",
+      "displayName": "Ronak By Ali Product Catalog",
+      "type": "text/html",
+      "url": "https://ronakbyali.com/products",
+      "description": "Browse ready-made denim bags, embroidered products, framed Islamic art, accessories, and custom designs from Ronak By Ali in Pakistan.",
+      "representativeQueries": [
+        "Browse embroidered denim bags and pouches available in Pakistan",
+        "Find framed Islamic art and handmade gifts from Ronak By Ali",
+        "Explore custom-made embroidered products from Ronak By Ali"
+      ]
+    }
+  ]
+}

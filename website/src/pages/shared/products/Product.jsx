@@ -5,6 +5,7 @@
 //   /:productSlug
 import { useEffect, useId, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
+import { createPortal } from "react-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
   ArrowUpRight,
@@ -1412,6 +1413,9 @@ function Details({ product, ratingSummary }) {
   const checkoutTrigger = useRef(null);
   const reopened = useRef(false);
   const shareMenuRef = useRef(null);
+  const shareButtonRef = useRef(null);
+  const sharePopoverRef = useRef(null);
+  const [sharePopoverPosition, setSharePopoverPosition] = useState(null);
   const location = useLocation();
   const { copied, copy } = useCopied();
 
@@ -1561,7 +1565,12 @@ function Details({ product, ratingSummary }) {
   useEffect(() => {
     if (!shareOpen) return undefined;
     const closeOnOutsideClick = (event) => {
-      if (!shareMenuRef.current?.contains(event.target)) setShareOpen(false);
+      if (
+        !shareMenuRef.current?.contains(event.target) &&
+        !sharePopoverRef.current?.contains(event.target)
+      ) {
+        setShareOpen(false);
+      }
     };
     const closeOnEscape = (event) => {
       if (event.key === "Escape") setShareOpen(false);
@@ -1571,6 +1580,49 @@ function Details({ product, ratingSummary }) {
     return () => {
       document.removeEventListener("pointerdown", closeOnOutsideClick);
       document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [shareOpen]);
+
+  useLayoutEffect(() => {
+    if (!shareOpen) return undefined;
+
+    const updateSharePopoverPosition = () => {
+      const trigger = shareButtonRef.current;
+      const popover = sharePopoverRef.current;
+      if (!trigger || !popover) return;
+
+      const triggerRect = trigger.getBoundingClientRect();
+      const popoverRect = popover.getBoundingClientRect();
+      const margin = 12;
+      const gap = 12;
+      const maxLeft = Math.max(margin, window.innerWidth - margin - popoverRect.width);
+      const left = Math.min(maxLeft, Math.max(margin, triggerRect.right - popoverRect.width));
+      const maxTop = Math.max(margin, window.innerHeight - margin - popoverRect.height);
+      const belowTop = triggerRect.bottom + gap;
+      const aboveTop = triggerRect.top - gap - popoverRect.height;
+      const top = belowTop <= maxTop
+        ? belowTop
+        : aboveTop >= margin
+          ? aboveTop
+          : maxTop;
+      const arrowRight = Math.max(
+        12,
+        Math.min(popoverRect.width - 24, left + popoverRect.width - triggerRect.left - triggerRect.width / 2 - 6),
+      );
+
+      setSharePopoverPosition((current) => (
+        current?.left === left && current?.top === top && current?.arrowRight === arrowRight
+          ? current
+          : { left, top, arrowRight }
+      ));
+    };
+
+    updateSharePopoverPosition();
+    window.addEventListener("resize", updateSharePopoverPosition);
+    window.addEventListener("scroll", updateSharePopoverPosition, true);
+    return () => {
+      window.removeEventListener("resize", updateSharePopoverPosition);
+      window.removeEventListener("scroll", updateSharePopoverPosition, true);
     };
   }, [shareOpen]);
 
@@ -1648,18 +1700,24 @@ function Details({ product, ratingSummary }) {
             aria-expanded={shareOpen}
             title="Share this product"
             className={`${ICON_BTN} ${shareOpen ? "border-accent bg-accent-soft text-accent" : ICON_BTN_IDLE}`}
+            ref={shareButtonRef}
           >
             <Share2 size={18} aria-hidden="true" />
           </button>
-          {shareOpen && (
+          {shareOpen && createPortal(
             <div
+              ref={sharePopoverRef}
               role="dialog"
               aria-label={`Share ${product.name}`}
-              className="absolute right-0 top-full z-30 mt-3 w-[min(20rem,calc(100vw-2rem))] animate-rise rounded-2xl border border-border bg-surface p-4 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.35)]"
+              style={sharePopoverPosition
+                ? { left: sharePopoverPosition.left, top: sharePopoverPosition.top }
+                : { visibility: "hidden" }}
+              className="fixed z-50 max-h-[calc(100dvh-1.5rem)] w-[min(20rem,calc(100vw-2rem))] animate-rise overflow-y-auto rounded-2xl border border-border bg-surface p-4 shadow-[0_18px_48px_-12px_rgba(0,0,0,0.35)]"
             >
               <span
                 aria-hidden="true"
-                className="absolute -top-1.5 right-4 size-3 rotate-45 border-l border-t border-border bg-surface"
+                style={{ right: sharePopoverPosition?.arrowRight ?? 16 }}
+                className="absolute -top-1.5 size-3 rotate-45 border-l border-t border-border bg-surface"
               />
               <p className="font-heading text-sm font-semibold text-text">Share this product</p>
               <p className="mt-0.5 line-clamp-1 text-xs text-muted">{product.name}</p>
@@ -1729,7 +1787,8 @@ function Details({ product, ratingSummary }) {
                 ))}
               </div>
               {shareError && <p role="alert" className="mt-3 text-xs text-error">{shareError}</p>}
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       </div>
