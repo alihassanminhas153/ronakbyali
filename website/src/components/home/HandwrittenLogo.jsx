@@ -9,7 +9,7 @@ import { useEffect, useId, useRef } from "react";
    is written, onDone() is called once (after a short hold).
    ========================================================================== */
 
-const WRITE_SPEED = 1.5; // 1 = normal. 0.7 = faster (shorter loader), 1.4 = slower
+const WRITE_SPEED = 5; // Complete the intro quickly so it does not block the home page.
 const HOLD_MS = 120; // brief beat before the page reveal
 const TOTAL_MS = 4500; // length of the full writing, at WRITE_SPEED 1
 

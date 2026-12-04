@@ -166,7 +166,17 @@ export default function Header({ logo, pages = [], showOffers = false }) {
             }}
             className={`flex shrink-0 items-center rounded-lg transition-opacity hover:opacity-80 ${FOCUS}`}
           >
-            {logo ?? <img src="/images/icons/branding/logo.webp" alt="" className="h-12 w-14 object-contain" />}
+            {logo ?? (
+              <img
+                src="/images/icons/branding/logo-192.webp"
+                alt=""
+                width="192"
+                height="167"
+                loading="eager"
+                fetchPriority="high"
+                className="h-12 w-14 object-contain"
+              />
+            )}
           </Link>
 
           <div className="flex items-center gap-2">

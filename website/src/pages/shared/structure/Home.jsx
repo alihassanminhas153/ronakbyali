@@ -111,18 +111,26 @@ function useFitText(sectionRef, wrapRef, innerRef) {
     const wrap = wrapRef.current;
     const inner = innerRef.current;
     if (!wrap || !inner) return;
+    const context = document.createElement("canvas").getContext("2d");
+    if (!context) return;
 
-    // A child's layout effect runs before its parent's ref is attached,
-    // so sectionRef.current can still be null here. Fall back to the DOM.
     const getSection = () => sectionRef.current ?? wrap.closest("section");
 
     const fit = () => {
       const sec = getSection();
       if (!sec) return;
 
-      inner.style.fontSize = "100px"; // measure at a known size, then scale
-      const width100 = inner.scrollWidth;
-      if (!width100) return;
+      const fontSize = 100;
+      const computed = window.getComputedStyle(inner);
+      const currentFontSize = Number.parseFloat(computed.fontSize) || fontSize;
+      const letterSpacing = computed.letterSpacing === "normal"
+        ? 0
+        : (Number.parseFloat(computed.letterSpacing) || 0) * (fontSize / currentFontSize);
+      context.font = `${computed.fontWeight} ${fontSize}px ${computed.fontFamily}`;
+      const width100 = Math.max(...HEADING_PHRASES.map(([first, second]) => {
+        const text = `${first} ${second}`;
+        return context.measureText(text).width + Math.max(0, text.length - 1) * letterSpacing;
+      }));
 
       const byWidth = (wrap.clientWidth * HEADING_WIDTH_FILL * 100) / width100;
       const byHeight = sec.clientHeight * HEADING_MAX_HEIGHT;
@@ -280,9 +288,6 @@ function Slide({ src, alt, status, rising }) {
    floating slowly. Responsive: the SVG is a slice of a fixed drawing, so
    narrow screens simply show a smaller part of each curl with the same thickness feel. */
 const CURVE_STROKE = 32; // thickness (drawing units)
-const CURVE_DRAW_MS = 2600; // drawing time of one curve
-const CURVE_STAGGER_MS = 450; // wait between curves
-
 const LEFT_CURVES = [
   { d: "M -80 140 C 130 150 250 330 200 500 C 160 640 40 690 -80 660", float: "9s" },
   { d: "M -70 300 C 60 290 120 360 100 440 C 85 500 20 530 -60 510", float: "7s" },
@@ -328,7 +333,7 @@ function CurveSide({ curves, side, ready, visible, instant }) {
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      {curves.map((c, i) => (
+      {curves.map((c) => (
         <g
           key={c.d}
           className={`${ready && !instant ? "hc-float" : ""} ${c.deskOnly ? "hc-desk" : ""}`}
@@ -341,13 +346,10 @@ function CurveSide({ curves, side, ready, visible, instant }) {
             stroke="currentColor"
             strokeWidth={CURVE_STROKE}
             strokeDasharray="1"
-            strokeDashoffset={ready || instant ? 0 : 1}
+            strokeDashoffset="0"
             style={{
               opacity: ready || instant ? 1 : 0,
-              transition:
-                ready && !instant
-                  ? `stroke-dashoffset ${CURVE_DRAW_MS}ms cubic-bezier(0.45, 0, 0.25, 1) ${i * CURVE_STAGGER_MS}ms`
-                  : "none",
+              transition: ready && !instant ? "opacity 700ms ease" : "none",
             }}
           />
         </g>

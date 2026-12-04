@@ -66,11 +66,18 @@ function useFitWord(wrapRef, innerRef) {
     const wrap = wrapRef.current;
     const inner = innerRef.current;
     if (!wrap || !inner) return;
+    const context = document.createElement("canvas").getContext("2d");
+    if (!context) return;
 
     const fit = () => {
-      inner.style.fontSize = "100px";
-      const width100 = inner.scrollWidth;
-      if (!width100) return;
+      const fontSize = 100;
+      const computed = window.getComputedStyle(inner);
+      const currentFontSize = Number.parseFloat(computed.fontSize) || fontSize;
+      const letterSpacing = computed.letterSpacing === "normal"
+        ? 0
+        : (Number.parseFloat(computed.letterSpacing) || 0) * (fontSize / currentFontSize);
+      context.font = `${computed.fontWeight} ${fontSize}px ${computed.fontFamily}`;
+      const width100 = context.measureText(BIG_WORD).width + (BIG_WORD.length - 1) * letterSpacing;
       const byWidth = (wrap.clientWidth * WORD_FILL * 100) / width100;
       inner.style.fontSize = `${Math.min(byWidth, window.innerHeight * WORD_MAX_VH)}px`;
     };
