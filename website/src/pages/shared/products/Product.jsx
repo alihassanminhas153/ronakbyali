@@ -1578,7 +1578,10 @@ function Details({ product, ratingSummary }) {
     const reviews = document.getElementById("reviews");
     if (!reviews || typeof IntersectionObserver === "undefined") return undefined;
     const observer = new IntersectionObserver(
-      ([entry]) => setReviewsReached(entry.isIntersecting),
+      ([entry]) => {
+        const boundary = entry.rootBounds?.bottom ?? window.innerHeight - 96;
+        setReviewsReached(entry.boundingClientRect.top <= boundary);
+      },
       { rootMargin: "0px 0px -96px 0px" }
     );
     observer.observe(reviews);
@@ -1875,7 +1878,7 @@ function Details({ product, ratingSummary }) {
       </>
       )}
 
-      {/* mobile buy bar: two full-width rows with no empty space; it slides away when the reviews come into view */}
+      {/* mobile buy bar: it stays hidden after reviews are reached until the user scrolls above them */}
       <div
         aria-hidden={reviewsReached}
         inert={reviewsReached}

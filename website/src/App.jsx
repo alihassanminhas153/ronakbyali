@@ -155,7 +155,12 @@ export default function App() {
   const { pathname, search, hash } = useLocation();
   const [isNavigating, setIsNavigating] = useState(false);
   useScrollLock(isNavigating);
-  const finishNavigation = useCallback(() => setIsNavigating(false), []);
+  const finishNavigation = useCallback(() => {
+    setIsNavigating(false);
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    });
+  }, []);
 
   useEffect(() => {
     const onClick = (event) => {
