@@ -254,6 +254,7 @@ const SLIDE_POSITION = {
 
 function Slide({ src, alt, status, rising }) {
   const moving = status === "active" || status === "leaving";
+  const [loaded, setLoaded] = useState(false);
 
   return (
     <div
@@ -267,6 +268,18 @@ function Slide({ src, alt, status, rising }) {
         contain: "layout paint",
       }}
     >
+      {!loaded && (
+        <div aria-hidden="true" className="absolute inset-0 grid place-items-center">
+          <div className="flex aspect-[4/5] max-h-[58%] w-[min(58vw,20rem)] flex-col items-center justify-center gap-3 rounded-2xl border border-border/70 bg-surface/75 text-muted shadow-soft backdrop-blur-sm">
+            <svg viewBox="0 0 48 48" fill="none" className="size-12" aria-hidden="true">
+              <rect x="7" y="8" width="34" height="32" rx="5" stroke="currentColor" strokeWidth="2" />
+              <circle cx="18" cy="19" r="3" stroke="currentColor" strokeWidth="2" />
+              <path d="m10 35 10-10 6 6 5-5 7 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="h-1.5 w-16 animate-pulse rounded-full bg-accent/30" />
+          </div>
+        </div>
+      )}
       <img
         src={src}
         alt={alt}
@@ -274,7 +287,10 @@ function Slide({ src, alt, status, rising }) {
         fetchPriority={status === "active" || rising ? "high" : "low"}
         decoding="async"
         draggable={false}
-        className="h-full w-full object-contain object-center select-none sm:object-bottom"
+        onLoad={() => setLoaded(true)}
+        className={`h-full w-full object-contain object-center select-none transition-opacity duration-300 sm:object-bottom ${
+          loaded ? "opacity-100" : "opacity-0"
+        }`}
       />
     </div>
   );
