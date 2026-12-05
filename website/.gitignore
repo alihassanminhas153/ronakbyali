@@ -25,6 +25,7 @@ appwrite.config.json
 *.txt
 !websiteFileStructure.txt
 !public/robots.txt
+!public/llms.txt
 !extras/
 !extras/*.md
 !extras/*.txt

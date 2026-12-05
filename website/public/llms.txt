@@ -1,0 +1,17 @@
+# Ronak By Ali
+
+> Ronak By Ali (Ronaq) is a Pakistan-based online shop for ready-made denim bags, embroidered products, framed Islamic art, accessories, and custom-made designs.
+
+## Store
+
+- [Home](https://ronakbyali.com/): About Ronak By Ali and featured products.
+- [Shop products](https://ronakbyali.com/products): Browse available products and product details.
+- [Custom Studio](https://ronakbyali.com/p/custom-studio): Learn about requesting personalized products.
+
+## Help and policies
+
+- [FAQs](https://ronakbyali.com/p/faqs): Answers to common shopping and ordering questions.
+- [Contact](https://ronakbyali.com/p/contact): Contact the store about products and orders.
+- [Privacy policy](https://ronakbyali.com/p/privacy): How customer information is handled.
+- [Disclaimer](https://ronakbyali.com/p/disclaimer): Store terms and information.
+- [Sitemap](https://ronakbyali.com/sitemap.xml): Public site pages and product URLs.
